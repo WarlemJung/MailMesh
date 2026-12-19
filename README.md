@@ -57,3 +57,25 @@ If uncertain, keep the reservation. A new key may cause duplicate delivery.
 
 400 indicates invalid input, 401 invalid local credentials and 503 disabled
 delivery or unavailable storage. Tests use a simulated provider.
+
+## Limits and monitoring
+
+Set MAILMESH_PER_MINUTE (default 60 dispatch attempts per UTC minute)
+and MAILMESH_DAILY_RECIPIENTS (default 1000 recipient attempts per UTC day)
+to positive integers. Fixed windows are shared by workers using the same
+SQLite file. Provider failures consume capacity. Replays, local rejections
+and conflicts detected before dispatch do not. Local limits return 429 with
+Retry-After in seconds. Split batches larger than the daily budget using
+distinct keys. These limits do not throttle unauthenticated HTTP traffic.
+
+GET /ready checks local configuration and SQLite readability, without
+contacting Resend. GET /metrics requires the API bearer token and reports
+per-process HTTP response counts for POST /emails since startup, including
+replays. These are not delivery counts. The server logs JSON request IDs,
+status codes, duration and upstream error codes.
+
+Provider credential rejection returns 502 provider_configuration. Correct
+credentials before retrying. Provider validation returns 422. These definite
+rejections release the key, as does 429 provider_rate_limit (numeric
+Retry-After or 60 seconds by default). Provider conflicts, timeouts and
+uncertain failures retain reservations for reconciliation.

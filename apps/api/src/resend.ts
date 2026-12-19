@@ -1,7 +1,7 @@
 import type { EmailProviderAdapter } from '@mailmesh/core';
 
 export class ProviderError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly retryAfter: string | null = null) {
     super('Email provider error');
   }
 }
@@ -23,7 +23,7 @@ export function resend(token: string, request = fetch): EmailProviderAdapter {
       });
       if (!response.ok) {
         await response.body?.cancel();
-        throw new ProviderError(response.status);
+        throw new ProviderError(response.status, response.headers.get('retry-after'));
       }
       const data = await response.json() as { id?: unknown };
       if (typeof data.id !== 'string' || !data.id) throw new ProviderError(502);

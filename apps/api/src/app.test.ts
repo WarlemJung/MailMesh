@@ -66,8 +66,8 @@ describe('persistent delivery records', () => {
   const transport = vi.fn<typeof fetch>();
   let dir: string;
   const instances: ReturnType<typeof buildApp>[] = [];
-  function start() {
-    const instance = buildApp('local', resend('private', transport), join(dir, 'test.sqlite'));
+  function start(options = {}) {
+    const instance = buildApp('local', resend('private', transport), join(dir, 'test.sqlite'), options);
     instances.push(instance);
     return instance;
   }
@@ -108,6 +108,59 @@ describe('persistent delivery records', () => {
       .mockResolvedValueOnce(Response.json({ id: 'retry' }));
     const app = start();
     expect((await app.inject(request)).statusCode).toBe(429);
+    expect((await app.inject(request)).statusCode).toBe(202);
+  });
+
+  it.each([
+    [{ perMinute: 1 }, 'rate_limit'],
+    [{ daily: 1 }, 'daily_quota'],
+  ] as const)('shares limits across connections and allows replays %o', async (limits, reason) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-01T23:59:45Z'));
+      const one = start(limits);
+      const two = start(limits);
+      transport.mockImplementation(async () => Response.json({ id: 'ok' }));
+      expect((await one.inject(request)).statusCode).toBe(202);
+      expect((await two.inject(request)).statusCode).toBe(202);
+      const next = { ...request, payload: { ...payload, idempotencyKey: 'next' } };
+      const blocked = await two.inject(next);
+      expect(blocked.statusCode).toBe(429);
+      expect(blocked.json().error).toBe(reason);
+      expect(blocked.headers['retry-after']).toBe('15');
+      expect(transport).toHaveBeenCalledOnce();
+      vi.setSystemTime(new Date('2026-01-02T00:00:00Z'));
+      expect((await two.inject(next)).statusCode).toBe(202);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts all recipients before dispatch', async () => {
+    const app = start({ daily: 1 });
+    const payload2 = { ...payload, to: ['a@example.org', 'b@example.org'] };
+    expect((await app.inject({ ...request, payload: payload2 })).statusCode).toBe(429);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('protects metrics and reports readiness independently of liveness', async () => {
+    const empty = buildApp();
+    expect((await empty.inject('/ready')).statusCode).toBe(503);
+    await empty.close();
+    const app = start();
+    expect((await app.inject('/ready')).statusCode).toBe(200);
+    expect((await app.inject('/metrics')).statusCode).toBe(401);
+    transport.mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '37' } }));
+    expect((await app.inject(request)).headers['retry-after']).toBe('37');
+    const stats = await app.inject({ url: '/metrics', headers });
+    expect(stats.json()).toEqual({ emailRequestsByStatus: { 429: 1 } });
+  });
+
+  it('allows retry after provider credentials are corrected', async () => {
+    const app = start();
+    transport.mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ id: 'ok' }));
+    expect((await app.inject(request)).json().error).toBe('provider_configuration');
     expect((await app.inject(request)).statusCode).toBe(202);
   });
 });
