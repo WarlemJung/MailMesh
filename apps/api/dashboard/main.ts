@@ -82,6 +82,13 @@ document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(butto
   button.addEventListener('click', () => showView(button.dataset.viewTarget as ViewName));
 });
 
+function syncProjectHeader() {
+  const project = projects.find(item => item.id === selectedProject);
+  byId('active-project-name').textContent = project?.name ?? 'Nenhum projeto selecionado';
+  byId<HTMLInputElement>('rename-project-name').value = project?.name ?? '';
+  byId('project-management').hidden = !project;
+  byId<HTMLButtonElement>('deactivate-project').disabled = !project;
+}
 async function loadProjects() {
   const allProjects = (await json<{projects: Project[]}>('/v1/admin/projects')).projects;
   projects = allProjects.filter(project=>Boolean(project.active));
@@ -106,11 +113,8 @@ async function loadProjects() {
   if (!projects.find(project => project.id === selectedProject)) selectedProject = projects[0]?.id ?? '';
   select.value = selectedProject;
   select.disabled = !selectedProject;
-  byId('active-project-name').textContent = projects.find(project => project.id === selectedProject)?.name ?? 'Nenhum projeto selecionado';
   byId('empty-project').hidden = Boolean(selectedProject);
-  byId('project-management').hidden = !selectedProject;
-  byId<HTMLButtonElement>('deactivate-project').disabled = !selectedProject;
-  byId<HTMLInputElement>('rename-project-name').value = projects.find(project=>project.id===selectedProject)?.name ?? '';
+  syncProjectHeader();
   byId('projects-count').textContent = String(projects.length);
   byId('project-panels').hidden = !selectedProject;
   if (selectedProject) await loadDetails();
@@ -270,6 +274,7 @@ byId('logout').addEventListener('click', () => {
 });
 byId<HTMLSelectElement>('projects').addEventListener('change', event => {
   selectedProject = (event.target as HTMLSelectElement).value;
+  syncProjectHeader();
   byId('secret-result').hidden = true;
   byId('generated-key').textContent = '';
   byId<HTMLInputElement>('send-key').value = '';
@@ -316,7 +321,9 @@ byId<HTMLButtonElement>('deactivate-project').addEventListener('click',()=>{
 byId<HTMLFormElement>('new-project').addEventListener('submit', event => {
   event.preventDefault();
   void execute(async()=>{
-    const p = await json<{id:string}>('/v1/admin/projects',{method:'POST',body:JSON.stringify({name:value('project-name')})});
+    const name = value('project-name').trim();
+    if (!name) { notice('Informe um nome de projeto válido.',true); return; }
+    const p = await json<{id:string}>('/v1/admin/projects',{method:'POST',body:JSON.stringify({name})});
     selectedProject = p.id;
     byId<HTMLInputElement>('project-name').value = '';
     await loadProjects();
