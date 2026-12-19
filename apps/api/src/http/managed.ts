@@ -137,15 +137,24 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   },async (req,reply)=>{
     const projectId=authenticatedProjects.get(req);
     if (!projectId) return reply.code(401).send({error:'unauthorized'});
+    const message = {...req.body, idempotencyKey:scopedKey(projectId, req.body.idempotencyKey)};
+    // Replay must not depend on circuit health or current provider configuration.
+    // This read-only lookup cannot create pending claims or consume quota.
+    let previous;
+    try { previous=ledger.lookup(message); }
+    catch { return reply.code(503).send({error:'storage_unavailable'}); }
+    if (previous.state==='accepted')
+      return reply.code(202).send({accepted:true,providerMessageId:previous.id,replayed:true});
+    if (previous.state!=='missing')
+      return reply.code(409).send({error:'idempotency_'+previous.state});
     let providers;
     try { providers=store.activeProviders(projectId); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
     if (!providers.length) return reply.code(503).send({error:'no_provider'});
     providers = providers.filter(p => breaker.isAvailable(p.id));
     if (!providers.length) return reply.code(503).send({error:'all_provider_circuits_open'});
-    const key = scopedKey(projectId, req.body.idempotencyKey);
     let claim;
-    try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily,projectId); }
+    try { claim=ledger.claim(message,perMinute,daily,projectId); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
     if (claim.state==='limited') return reply.header('Retry-After',claim.retry).code(429).send({error:claim.reason});
     if (claim.state==='accepted') return reply.code(202).send({accepted:true,providerMessageId:claim.id,replayed:true});
@@ -153,24 +162,30 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     let safeError='provider_unavailable', retryAfter=60;
     for(const provider of providers){
       try {
-        const result=await factory(provider.kind,provider.token).send({...req.body,idempotencyKey:key});
+        const result=await factory(provider.kind,provider.token).send(message);
         if (!result.accepted) return reply.code(502).send({error:'delivery_uncertain'});
         try { claim.accept(result.providerMessageId); }
         catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
         breaker.success(provider.id);
+        req.log.info({provider:provider.kind,providerId:provider.id}, 'provider accepted email');
         return reply.code(202).send({...result,provider:provider.kind});
       } catch(err){
         if (err instanceof ProviderError && [400,422].includes(err.status)){
+          req.log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected invalid email');
           try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
           return reply.code(422).send({error:'provider_validation'});
         }
         if (err instanceof ProviderError && [401,403,429].includes(err.status)){
+          req.log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected email');
           breaker.failure(provider.id);
           safeError=err.status===429?'provider_rate_limit':'provider_configuration';
           if (err.status===429 && err.retryAfter && /^\d{1,9}$/.test(err.retryAfter))
             retryAfter=Number(err.retryAfter);
           continue; // A definitive rejection permits trying the next provider.
         }
+        req.log.warn({provider:provider.kind,providerId:provider.id,
+          upstreamStatus:err instanceof ProviderError ? err.status : undefined,
+          failureType:err instanceof Error ? err.name : 'unknown'}, 'provider outcome uncertain');
         breaker.failure(provider.id);
         // Timeouts, 409 and 5xx may have sent the message; do NOT fall back.
         if (err instanceof Error && err.name==='TimeoutError')

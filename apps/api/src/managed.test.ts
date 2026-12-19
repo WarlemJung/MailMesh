@@ -93,6 +93,49 @@ describe('managed control plane',()=>{
     expect(revoked.statusCode).toBe(204);
     expect((await send(ka.token)).statusCode).toBe(401);
   });
+  it('replays accepted messages even when all provider circuits are open',async()=>{
+    let fail=false, attempts=0;
+    const {app}=setup(()=>({id:'resend',send:async()=>{
+      attempts++;
+      if(fail) throw new ProviderError(403);
+      return {accepted:true,providerMessageId:'accepted-before-circuit'};
+    }}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'long-provider-token-123');
+    const send=(body=sender)=>app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+key.token},payload:body});
+    expect((await send()).statusCode).toBe(202);
+    fail=true;
+    for(let i=0;i<3;i++){
+      const rejected=await send({...sender,idempotencyKey:'blocked-'+i});
+      expect(rejected.statusCode).toBe(502);
+      expect(rejected.json().error).toBe('provider_configuration');
+    }
+    expect((await app.inject({url:'/v1/admin/circuits',headers:adminHeaders})).json().circuits[0].open).toBe(true);
+    const replay=await send();
+    expect(replay.statusCode).toBe(202);
+    expect(replay.json()).toEqual({accepted:true,providerMessageId:'accepted-before-circuit',replayed:true});
+    const conflict=await send({...sender,text:'Changed content'});
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error).toBe('idempotency_conflict');
+    const newSend=await send({...sender,idempotencyKey:'new-while-open'});
+    expect(newSend.statusCode).toBe(503);
+    expect(newSend.json().error).toBe('all_provider_circuits_open');
+    expect(attempts).toBe(4);
+  });
+  it('replays accepted messages after all providers are disabled',async()=>{
+    let sends=0;
+    const {app}=setup(()=>({id:'resend',send:async()=>({accepted:true,providerMessageId:'id-'+(++sends)})}));
+    const id=await project(app),key=await issueKey(app,id);
+    const provider=(await addProvider(app,id,'resend',0,'resend-secret-token')).json() as {id:string};
+    const send=(body=sender)=>app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+key.token},payload:body});
+    expect((await send()).statusCode).toBe(202);
+    expect((await app.inject({method:'DELETE',url:`/v1/admin/projects/${id}/providers/${provider.id}`,headers:adminHeaders})).statusCode).toBe(204);
+    expect((await send()).json().replayed).toBe(true);
+    expect((await send({...sender,idempotencyKey:'not-accepted-yet'})).json().error).toBe('no_provider');
+    expect(sends).toBe(1);
+  });
   it('uses Brevo after a definitive Resend 429',async()=>{
     const calls:string[]=[];
     const {app}=setup((kind)=>({id:kind,send:async()=>{

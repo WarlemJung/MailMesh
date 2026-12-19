@@ -59,9 +59,9 @@ curl -X POST http://127.0.0.1:3000/v1/emails \
   -d '{"from":"verified@example.org","to":["receiver@example.org"],"subject":"Hello","text":"Hi","idempotencyKey":"invoice-42"}'
 ```
 
-Response `202` means *accepted by the provider*, **not delivered**. Reusing the same key and payload in the same project replays acceptance without re-sending. Using the key with different payload returns `409`.
+Response `202` means *accepted by the provider*, **not delivered**. Reusing the same key and payload in the same project replays acceptance without re-sending. Using the key with different payload returns `409`. Accepted replays also work when all provider circuits are open or providers have been disabled; the read-only replay check does not reserve new delivery attempts or consume quota.
 
-Only definite provider rejections `401/403/429` trigger a next-provider attempt. On timeouts, `409`, `5xx`, crashes or network uncertainty, the idempotency record stays pending and **automatic fallback is prohibited** to avoid duplicate delivery. Pending states need manual reconciliation against provider records.
+Only definite provider rejections `401/403/429` trigger a next-provider attempt. On timeouts, `409`, `5xx`, crashes or network uncertainty, the idempotency record stays pending and **automatic fallback is prohibited** to avoid duplicate delivery. Pending states need manual reconciliation against provider records. Structured provider-rejection logs contain provider kind, provider ID and upstream HTTP status, but never the API token or provider response body.
 
 Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. The legacy /emails route retains its own global budget. No queue, webhooks, SDK, GUI, distributed cluster or guaranteed delivery is implemented yet. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
 
