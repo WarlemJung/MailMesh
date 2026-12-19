@@ -6,7 +6,9 @@
   "packageManager": "pnpm@9.15.4",
   "scripts": {
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "dashboard:typecheck": "tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution Bundler --lib ES2022,DOM apps/api/dashboard/main.ts",
+    "dashboard:build": "vite build --config apps/api/dashboard/vite.config.ts"
   },
   "devDependencies": {
     "typescript": "^5.7.3",

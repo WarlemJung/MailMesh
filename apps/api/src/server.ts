@@ -1,6 +1,7 @@
 import { buildApp } from './app.js';
 import { resend } from './resend.js';
 import { attachManagedRoutes } from './managed.js';
+import { registerDashboard } from './dashboard.js';
 
 const token = process.env.RESEND_API_KEY?.trim();
 const db = process.env.MAILMESH_DB?.trim() || 'mailmesh.sqlite';
@@ -21,6 +22,7 @@ if (process.env.MAILMESH_ADMIN_KEY || process.env.MAILMESH_MASTER_KEY) {
     daily: Number(process.env.MAILMESH_DAILY_RECIPIENTS ?? 1000),
   });
 }
+registerDashboard(app);
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST?.trim() || '127.0.0.1';
 await app.listen({ port, host });
