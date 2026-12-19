@@ -83,7 +83,18 @@ document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(butto
 });
 
 async function loadProjects() {
-  projects = (await json<{projects: Project[]}>('/v1/admin/projects')).projects;
+  const allProjects = (await json<{projects: Project[]}>('/v1/admin/projects')).projects;
+  projects = allProjects.filter(project=>Boolean(project.active));
+  const inactive = allProjects.filter(project=>!project.active);
+  byId('archived-projects').hidden = !inactive.length;
+  byId('archived-count').textContent = String(inactive.length);
+  const archivedList = byId('archived-list');
+  archivedList.replaceChildren();
+  for(const project of inactive) {
+    const name = document.createElement('p');
+    name.textContent = project.name + ' · Desativado';
+    archivedList.appendChild(name);
+  }
   const select = byId<HTMLSelectElement>('projects');
   select.replaceChildren();
   for (const project of projects) {
@@ -97,6 +108,9 @@ async function loadProjects() {
   select.disabled = !selectedProject;
   byId('active-project-name').textContent = projects.find(project => project.id === selectedProject)?.name ?? 'Nenhum projeto selecionado';
   byId('empty-project').hidden = Boolean(selectedProject);
+  byId('project-management').hidden = !selectedProject;
+  byId<HTMLButtonElement>('deactivate-project').disabled = !selectedProject;
+  byId<HTMLInputElement>('rename-project-name').value = projects.find(project=>project.id===selectedProject)?.name ?? '';
   byId('projects-count').textContent = String(projects.length);
   byId('project-panels').hidden = !selectedProject;
   if (selectedProject) await loadDetails();
@@ -261,6 +275,43 @@ byId<HTMLSelectElement>('projects').addEventListener('change', event => {
   byId<HTMLInputElement>('send-key').value = '';
   testSend.clear();
   void execute(loadDetails);
+});
+byId<HTMLFormElement>('rename-project').addEventListener('submit',event=>{
+  event.preventDefault();
+  void execute(async()=>{
+    if (!selectedProject) return;
+    const name = value('rename-project-name').trim();
+    if (!name) { notice('Informe um nome válido.',true); return; }
+    await json('/v1/admin/projects/'+encodeURIComponent(selectedProject),
+      {method:'PATCH',body:JSON.stringify({name})});
+    await loadProjects();
+    notice('Projeto renomeado. As chaves e provedores foram preservados.');
+  });
+});
+byId<HTMLButtonElement>('deactivate-project').addEventListener('click',()=>{
+  if (!selectedProject) return;
+  const current = projects.find(p=>p.id===selectedProject);
+  if (!current) return;
+  const confirmation = window.prompt(
+    'A desativação interrompe imediatamente o uso de TODAS as chaves do projeto e não pode ser revertida pelo painel. Digite exatamente o nome do projeto para confirmar:',
+    ''
+  );
+  if (confirmation !== current.name) {
+    if (confirmation !== null) notice('Nome não confere. Projeto preservado.',true);
+    return;
+  }
+  void execute(async()=>{
+    const id = selectedProject;
+    await json('/v1/admin/projects/'+encodeURIComponent(id),{method:'DELETE'});
+    selectedProject = '';
+    testSend.clear();
+    byId('secret-result').hidden = true;
+    byId('generated-key').textContent = '';
+    byId<HTMLInputElement>('send-key').value = '';
+    await loadProjects();
+    showView('overview');
+    notice('Projeto desativado. As chaves não autenticam mais; os dados foram preservados.');
+  });
 });
 byId<HTMLFormElement>('new-project').addEventListener('submit', event => {
   event.preventDefault();
