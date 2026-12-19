@@ -6,7 +6,7 @@ Supports a legacy single-provider Resend endpoint `POST /emails` and an opt-in m
 
 Start: `corepack enable && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test`.
 
-**Documentation:** [Managed API](docs/managed-api.md). A `202` response is provider acceptance, not inbox delivery. **Not production ready.** Never store production secrets in Git.
+**Documentation:** [Managed API](docs/managed-api.md), [Source architecture](docs/source-architecture.md). A `202` response is provider acceptance, not inbox delivery. **Not production ready.** Never store production secrets in Git.
 
 ## Roadmap
 
@@ -18,7 +18,8 @@ Start: `corepack enable && pnpm install --frozen-lockfile && pnpm typecheck && p
 - [ ] React component refactor and full self-service onboarding
 - [ ] Provider webhooks and delivery status
 - [ ] Distributed queue, PostgreSQL, durable job recovery
-- [ ] Public SDK and adapter plugin packages
+- [x] Provider adapters extracted into pnpm workspace packages
+- [ ] Stable published SDK, adapter plugin registry and external compatibility tests
 - [ ] Benchmarks and production hardening
 
-The managed API is opt-in using `MAILMESH_MASTER_KEY` and `MAILMESH_ADMIN_KEY`. For the legacy API usage, see the implementation at `apps/api/src/app.ts`.
+The managed API is opt-in using `MAILMESH_MASTER_KEY` and `MAILMESH_ADMIN_KEY`. For the legacy API usage, see the implementation at `apps/api/src/http/app.ts`.
