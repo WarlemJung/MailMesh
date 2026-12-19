@@ -13,6 +13,11 @@ export function openLedger(path: string) {
       day INTEGER, recipients INTEGER
     );
     INSERT OR IGNORE INTO usage VALUES (1, 0, 0, 0, 0);
+    CREATE TABLE IF NOT EXISTS usage_scopes (
+      scope TEXT PRIMARY KEY, minute INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0,
+      recipients INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS deliveries (
       key TEXT PRIMARY KEY,
       fingerprint TEXT NOT NULL,
@@ -33,6 +38,9 @@ export function openLedger(path: string) {
 
   const usage = db.prepare('SELECT * FROM usage WHERE id = 1');
   const update = db.prepare('UPDATE usage SET minute=?, attempts=?, day=?, recipients=? WHERE id=1');
+  const scopeInit = db.prepare('INSERT OR IGNORE INTO usage_scopes(scope) VALUES (?)');
+  const scopeRead = db.prepare('SELECT minute,attempts,day,recipients FROM usage_scopes WHERE scope=?');
+  const scopeUpdate = db.prepare('UPDATE usage_scopes SET minute=?,attempts=?,day=?,recipients=? WHERE scope=?');
 
   return {
     inspect(key: string) {
@@ -68,7 +76,7 @@ export function openLedger(path: string) {
       }
     },
     close: () => db.close(),
-    claim({ idempotencyKey, from, to, subject, text }: EmailMessage, perMinute: number, daily: number) {
+    claim({ idempotencyKey, from, to, subject, text }: EmailMessage, perMinute: number, daily: number, scope?: string) {
       db.exec('BEGIN IMMEDIATE');
       try {
         const result = reserve();
@@ -87,7 +95,8 @@ export function openLedger(path: string) {
           const now = Math.floor(Date.now() / 1000);
           const minute = Math.floor(now / 60);
           const day = Math.floor(now / 86400);
-          const row = usage.get()!;
+          if (scope) scopeInit.run(scope);
+          const row = (scope ? scopeRead.get(scope) : usage.get())!;
           const attempts = row.minute === minute ? Number(row.attempts) : 0;
           const recipients = row.day === day ? Number(row.recipients) : 0;
           if (recipients + to.length > daily || attempts >= perMinute) {
@@ -100,7 +109,8 @@ export function openLedger(path: string) {
               retry: period - now % period,
             } as const;
           }
-          update.run(minute, attempts + 1, day, recipients + to.length);
+          if (scope) scopeUpdate.run(minute, attempts + 1, day, recipients + to.length, scope);
+          else update.run(minute, attempts + 1, day, recipients + to.length);
           return {
             state: 'new',
             accept: (id: string) => finish.run(id, key),
