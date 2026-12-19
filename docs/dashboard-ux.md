@@ -56,3 +56,7 @@ Trocar o projeto ativo agora sincroniza imediatamente o título, campo de renome
 ## Privacidade no bloqueio da sessão
 
 O bloqueio limpa o token administrativo da memória da aplicação, credenciais temporárias e valores de formulários, além de remover as listas de projetos, provedores e chaves do DOM oculto. Esses dados são recarregados apenas após novo acesso administrativo.
+
+## Reteste de acessibilidade e mobile (homologação P2)
+
+Os botões primários adotam azul escuro compatível com contraste WCAG AA, com altura mínima de 44 px, inclusive controles de expansão. O editor de prioridade empilha ações em telas pequenas, o badge administrativo é oculto em até 480 px e o cabeçalho mantém espaço para 'Bloquear'. O menu de etapas ganha uma pista de rolagem horizontal no celular. Controles dinâmicos `aria-controls` referenciam agora o formulário inteiro. Textos restantes foram traduzidos e singular/plural dos contadores é dinâmico. O favicon é servido por data URI SVG compatível com a CSP existente. A auditoria visual final em 360/390/768/1366/1920 px permanece necessária.
