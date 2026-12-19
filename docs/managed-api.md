@@ -106,3 +106,7 @@ Sub-rotas administrativas que recebem um UUID de projeto válido, mas inexistent
 The delivery ledger now requests `PRAGMA journal_mode=WAL` and `busy_timeout=3000` when opening. Existing SQLite files are retained; a clean stop and consistent SQLite-native backup are required for safe maintenance because WAL mode may create `-wal` and `-shm` sidecars. If initialization fails, the new ledger closes its SQLite handle before propagating the original error. The container runs Node directly as PID 1 and handles SIGTERM/SIGINT via Fastify `close()`; CI includes a Docker runtime/stop smoke test.
 
 Admin routes and `POST /v1/emails` use separate, per-process, per-source-IP authentication failure limits (20 failures per 60 seconds). Excess invalid requests receive `429 auth_rate_limited` and `Retry-After`; successful authentication clears that IP's failure count. The budgets are *not distributed*, and a reverse proxy must be configured carefully to avoid shared-IP lockouts. Never treat this as a substitute for TLS, reverse-proxy rate limits or network firewall rules.
+
+### Mixed provider rejection and ambiguous adapter result
+
+When all attempted providers definitively reject, an upstream `429` takes precedence over a later `401/403`: MailMesh returns `429 provider_rate_limit` with the available `Retry-After`. An adapter returning `accepted:false` is handled as uncertain: increment its circuit failure count, retain the pending claim and do not retry/fallback automatically.
