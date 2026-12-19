@@ -100,3 +100,9 @@ A desativação de projeto exige a chave administrativa e retorna 204. A API ger
 ### Consistência HTTP e proteção de navegadores
 
 Sub-rotas administrativas que recebem um UUID de projeto válido, mas inexistente, retornam `404 not_found` para chaves, provedores e reconciliação. Registros de projetos desativados continuam consultáveis via endpoints administrativos para auditoria. Respostas HTTP incluem `X-Content-Type-Options: nosniff` e `Referrer-Policy: no-referrer` sem substituir a CSP do dashboard.
+
+### SQLite, shutdown and authentication throttling
+
+The delivery ledger now requests `PRAGMA journal_mode=WAL` and `busy_timeout=3000` when opening. Existing SQLite files are retained; a clean stop and consistent SQLite-native backup are required for safe maintenance because WAL mode may create `-wal` and `-shm` sidecars. If initialization fails, the new ledger closes its SQLite handle before propagating the original error. The container runs Node directly as PID 1 and handles SIGTERM/SIGINT via Fastify `close()`; CI includes a Docker runtime/stop smoke test.
+
+Admin routes and `POST /v1/emails` use separate, per-process, per-source-IP authentication failure limits (20 failures per 60 seconds). Excess invalid requests receive `429 auth_rate_limited` and `Retry-After`; successful authentication clears that IP's failure count. The budgets are *not distributed*, and a reverse proxy must be configured carefully to avoid shared-IP lockouts. Never treat this as a substitute for TLS, reverse-proxy rate limits or network firewall rules.
