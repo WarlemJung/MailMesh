@@ -40,3 +40,7 @@ O formulário preserva em memória a mesma chave de idempotência quando projeto
 O estado é apagado ao trocar de projeto ou bloquear o painel. A comparação utiliza um SHA-256 local, sem guardar uma cópia duradoura do token em plaintext. Um teste automatizado cobre replay, mudança de credencial e limpeza de estado.
 
 Um resultado incerto continua exigindo inspeção ou reconciliação no backend; nunca presume entrega. O botão de envio fica indisponível enquanto a requisição está em andamento, e os avisos temporários não ocupam espaço permanente.
+
+## Prioridade e roteamento
+
+No painel **Provedores**, o administrador pode editar a prioridade de um provedor ativo sem recadastrar sua credencial (API PATCH autenticada). O formulário sugere `max(prioridades ativas) + 1`, limitado a 10000. O frontend sinaliza empates entre provedores ativos e exige confirmação para criar outro empate, pois o desempate é por UUID. A alteração afeta somente os próximos envios; replays idempotentes não fazem novo roteamento.
