@@ -13,7 +13,8 @@ const byId = <T extends HTMLElement>(name: string): T => {
 const value = (name: string) => byId<HTMLInputElement>(name).value;
 function notice(message: string, error = false) {
   const el = byId<HTMLParagraphElement>('notice');
-  el.textContent = message;
+  const translations: Record<string,string> = { unauthorized: 'Chave inválida ou acesso não autorizado.', no_provider: 'Este projeto não possui provedor ativo.', provider_configuration: 'Credencial do provedor rejeitada. Confira o token e o remetente verificado.', provider_rate_limit: 'O provedor atingiu o limite de envio.', all_provider_circuits_open: 'Os provedores estão temporariamente indisponíveis.', idempotency_pending: 'Envio pendente: verifique o provedor antes de tentar novamente.' };
+  el.textContent = translations[message] ?? message;
   el.dataset.error = String(error);
   el.hidden = false;
 }
@@ -34,9 +35,10 @@ function label(text: string): HTMLElement {
   span.textContent = text;
   return span;
 }
-function record(name: string, meta: string, action: string, onClick: () => void): HTMLElement {
+function record(name: string, meta: string, action: string, onClick: () => void, disabled = false): HTMLElement {
   const row = document.createElement('div');
   row.className = 'record';
+  row.setAttribute('role','listitem');
   const details = document.createElement('div');
   const title = document.createElement('strong');
   title.textContent = name;
@@ -47,10 +49,31 @@ function record(name: string, meta: string, action: string, onClick: () => void)
   button.type = 'button';
   button.className = 'ghost danger';
   button.textContent = action;
+  button.disabled = disabled;
+  button.setAttribute('aria-label',action + ': ' + name);
   button.addEventListener('click', onClick);
   row.append(details, button);
   return row;
 }
+type ViewName = 'overview' | 'providers' | 'keys' | 'send';
+let activeView: ViewName = 'overview';
+function showView(next: ViewName) {
+  activeView = selectedProject || next === 'overview' ? next : 'overview';
+  document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(button => {
+    const view = button.dataset.viewTarget as ViewName;
+    const active = view === activeView;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+    button.disabled = view !== 'overview' && !selectedProject;
+  });
+  document.querySelectorAll<HTMLElement>('[data-view]').forEach(panel => {
+    panel.hidden = panel.dataset.view !== activeView;
+  });
+}
+document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(button => {
+  button.addEventListener('click', () => showView(button.dataset.viewTarget as ViewName));
+});
+
 async function loadProjects() {
   projects = (await json<{projects: Project[]}>('/v1/admin/projects')).projects;
   const select = byId<HTMLSelectElement>('projects');
@@ -63,44 +86,61 @@ async function loadProjects() {
   }
   if (!projects.find(project => project.id === selectedProject)) selectedProject = projects[0]?.id ?? '';
   select.value = selectedProject;
+  select.disabled = !selectedProject;
+  byId('active-project-name').textContent = projects.find(project => project.id === selectedProject)?.name ?? 'Nenhum projeto selecionado';
+  byId('empty-project').hidden = Boolean(selectedProject);
   byId('projects-count').textContent = String(projects.length);
   byId('project-panels').hidden = !selectedProject;
   if (selectedProject) await loadDetails();
+  else {byId('providers-count').textContent = '0'; byId('keys-count').textContent = '0';}
+  showView(activeView);
 }
 async function loadDetails() {
   if (!selectedProject) return;
+  const expectedProject = selectedProject;
   const projectId = encodeURIComponent(selectedProject);
   const [providerData, keyData] = await Promise.all([
     json<{providers: Provider[]}>(`/v1/admin/projects/${projectId}/providers`),
     json<{keys: ProjectKey[]}>(`/v1/admin/projects/${projectId}/keys`),
   ]);
+  if (selectedProject !== expectedProject) return;
   const providers = byId('providers-list');
   providers.replaceChildren();
   for (const p of providerData.providers) {
-    providers.appendChild(record(p.kind.toUpperCase(), `Priority: ${p.priority} • ${p.enabled ? 'Active' : 'Disabled'}`,
-      p.enabled ? 'Disable' : 'Disabled', () => {
-        if (!p.enabled) return;
+    providers.appendChild(record(p.kind.toUpperCase(), `Prioridade: ${p.priority} • ${p.enabled ? 'Ativo' : 'Desativado'}`,
+      p.enabled ? 'Desativar' : 'Desativado', () => {
+        if (!p.enabled || !window.confirm('Desativar este provedor? Novos envios deixarão de utilizá-lo.')) return;
         void execute(async () => {
           await json(`/v1/admin/projects/${projectId}/providers/${encodeURIComponent(p.id)}`,{method:'DELETE'});
           await loadDetails();
-          notice('Provider disabled.');
+          notice('Provedor desativado.');
         });
-      }));
+      }, !p.enabled));
   }
-  if (!providerData.providers.length) providers.appendChild(label('No providers configured yet.'));
+  if (!providerData.providers.length) {
+    const empty = label('Nenhum provedor cadastrado. Abra “Adicionar provedor” para começar.');
+    empty.className = 'empty-list';
+    providers.appendChild(empty);
+    byId<HTMLDetailsElement>('provider-setup').open = true;
+  }
   const keys = byId('keys-list');
   keys.replaceChildren();
   for (const k of keyData.keys) {
-    keys.appendChild(record(k.name, k.revoked ? 'Revoked' : 'Active', k.revoked ? 'Revoked' : 'Revoke', () => {
-      if (k.revoked) return;
+    keys.appendChild(record(k.name, k.revoked ? 'Revogada' : 'Ativa', k.revoked ? 'Revogada' : 'Revogar', () => {
+      if (k.revoked || !window.confirm('Revogar esta chave? A aplicação que utiliza essa chave perderá o acesso.')) return;
       void execute(async () => {
         await json(`/v1/admin/projects/${projectId}/keys/${encodeURIComponent(k.id)}`,{method:'DELETE'});
         await loadDetails();
-        notice('Project key revoked.');
+        notice('Chave API revogada.');
       });
-    }));
+    }, Boolean(k.revoked)));
   }
-  if (!keyData.keys.length) keys.appendChild(label('No project keys created yet.'));
+  if (!keyData.keys.length) {
+    const empty = label('Nenhuma chave criada. Abra “Gerar nova chave” para começar.');
+    empty.className = 'empty-list';
+    keys.appendChild(empty);
+    byId<HTMLDetailsElement>('key-setup').open = true;
+  }
   byId('providers-count').textContent = String(providerData.providers.filter(p=>p.enabled).length);
   byId('keys-count').textContent = String(keyData.keys.filter(k=>!k.revoked).length);
 }
@@ -119,7 +159,9 @@ byId<HTMLFormElement>('login-form').addEventListener('submit', event => {
     byId('gate').hidden = true;
     byId('app').hidden = false;
     byId('logout').hidden = false;
-    notice('Connected. Admin secret is held only in this tab’s memory.');
+    byId('welcome-intro').hidden = true;
+    showView('overview');
+    notice('Painel desbloqueado. A chave administrativa permanece apenas na memória desta aba.');
   });
 });
 byId('logout').addEventListener('click', () => {
@@ -130,12 +172,16 @@ byId('logout').addEventListener('click', () => {
   byId('secret-result').hidden = true;
   byId('generated-key').textContent = '';
   byId<HTMLInputElement>('send-key').value = '';
-  notice('Console locked.');
+  byId<HTMLInputElement>('provider-token').value = '';
+  byId('welcome-intro').hidden = false;
+  showView('overview');
+  notice('Painel bloqueado.');
 });
 byId<HTMLSelectElement>('projects').addEventListener('change', event => {
   selectedProject = (event.target as HTMLSelectElement).value;
   byId('secret-result').hidden = true;
   byId('generated-key').textContent = '';
+  byId<HTMLInputElement>('send-key').value = '';
   void execute(loadDetails);
 });
 byId<HTMLFormElement>('new-project').addEventListener('submit', event => {
@@ -145,7 +191,8 @@ byId<HTMLFormElement>('new-project').addEventListener('submit', event => {
     selectedProject = p.id;
     byId<HTMLInputElement>('project-name').value = '';
     await loadProjects();
-    notice('Project created.');
+    showView('providers');
+    notice('Projeto criado. Agora cadastre o provedor de e-mail.');
   });
 });
 byId<HTMLFormElement>('new-provider').addEventListener('submit', event => {
@@ -158,7 +205,8 @@ byId<HTMLFormElement>('new-provider').addEventListener('submit', event => {
     });
     byId<HTMLInputElement>('provider-token').value='';
     await loadDetails();
-    notice('Provider added; credential encrypted at rest.');
+    byId<HTMLDetailsElement>('provider-setup').open = false;
+    notice('Provedor cadastrado. A credencial foi criptografada no servidor.');
   });
 });
 byId<HTMLFormElement>('new-key').addEventListener('submit', event => {
@@ -171,24 +219,25 @@ byId<HTMLFormElement>('new-key').addEventListener('submit', event => {
     byId('generated-key').textContent=result.token;
     byId('secret-result').hidden=false;
     await loadDetails();
-    notice('Project key generated. Copy it now; it will not be displayed again.');
+    byId<HTMLDetailsElement>('key-setup').open = false;
+    notice('Chave API gerada. Copie agora, pois ela não será exibida novamente.');
   });
 });
 byId('copy-key').addEventListener('click', () => {
   void execute(async()=>{
     await navigator.clipboard.writeText(byId('generated-key').textContent ?? '');
-    notice('Key copied. Store it in your secret manager.');
+    notice('Chave copiada. Guarde-a em um gerenciador de segredos.');
   });
 });
 byId<HTMLFormElement>('send-test').addEventListener('submit', event => {
   event.preventDefault();
   void execute(async()=>{
-    const confirmation = window.confirm('Send a real email to the specified recipient?');
+    const confirmation = window.confirm('Enviar um e-mail real para este destinatário?');
     if (!confirmation) return;
     const projectKey = value('send-key');
     const payload = { from:value('send-from'),to:[value('send-to')],subject:value('send-subject'),
       text:byId<HTMLTextAreaElement>('send-text').value,idempotencyKey:crypto.randomUUID() };
     const result = await json<SendResult>('/v1/emails',{method:'POST',body:JSON.stringify(payload)},projectKey);
-    notice(`Provider accepted the message (${result.provider ?? 'unknown'}), id: ${result.providerMessageId}. Final delivery not confirmed.`);
+    notice(`Mensagem aceita pelo provedor (${result.provider ?? 'não informado'}), ID: ${result.providerMessageId}. A entrega final ainda não foi confirmada.`);
   });
 });
