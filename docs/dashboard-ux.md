@@ -64,3 +64,7 @@ Os botões primários adotam azul escuro compatível com contraste WCAG AA, com 
 ## Reteste corretivo DEF-11 (2026-12-19)
 
 O editor de prioridade abaixo de 601 px tinha `flex-direction:column` com `flex-wrap:wrap` e `flex-basis:100%` herdados; isso criava uma segunda coluna horizontal, mesmo com formulário em grid. Agora, no breakpoint mobile, o registro usa `flex-wrap:nowrap`, o editor usa `flex-basis:auto`, e campos e botões têm `min-width:0`. Adicionou-se um teste estático da regra responsiva ao CI para impedir a reintrodução dessas declarações. **Validação visual real ainda necessária:** abrir o editor em 360×800, 390×844, 600×800, 601×800 e 768×1024 e verificar `document.documentElement.scrollWidth <= window.innerWidth`, alinhamento do formulário ao card e altura natural de campos.
+
+## Acabamento final da homologação (2026-12-19)
+
+A legenda de projetos mostra `Projeto` com exatamente 1 projeto ativo e `Projetos` nos demais casos. A pista de navegação horizontal só é visível quando `scrollWidth > clientWidth + 1`, não apenas por largura do viewport: em 600 px sem transbordamento a mensagem deixa de aparecer. O cálculo é atualizado quando o painel troca de área e quando a janela é redimensionada. Testes unitários cobrem singular/plural e navegação que cabe/transborda. O comando raiz `corepack pnpm typecheck` / `corepack pnpm test` não exige mais que o executável `pnpm` esteja no PATH no Windows.

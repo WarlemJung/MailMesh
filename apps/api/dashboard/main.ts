@@ -1,4 +1,5 @@
 import { createTestSendTracker } from './send-idempotency.js';
+import { projectCountLabel, navigationOverflows } from './ux-state.js';
 
 const testSend = createTestSendTracker();
 let noticeTimer: number | undefined;
@@ -80,6 +81,14 @@ function record(name: string, meta: string, action: string, onClick: () => void,
   row.append(details, button);
   return row;
 }
+function updateNavigationHint() {
+  const navigation = document.querySelector<HTMLElement>('.workspace-nav');
+  if (!navigation) return;
+  // A viewport-width threshold alone is misleading when every tab already fits.
+  byId('nav-scroll-hint').hidden = navigation.clientWidth === 0 ||
+    !navigationOverflows(navigation.scrollWidth, navigation.clientWidth);
+}
+window.addEventListener('resize', updateNavigationHint);
 type ViewName = 'overview' | 'providers' | 'keys' | 'send';
 let activeView: ViewName = 'overview';
 function showView(next: ViewName) {
@@ -94,6 +103,7 @@ function showView(next: ViewName) {
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(panel => {
     panel.hidden = panel.dataset.view !== activeView;
   });
+  updateNavigationHint();
 }
 document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(button => {
   button.addEventListener('click', () => showView(button.dataset.viewTarget as ViewName));
@@ -133,6 +143,7 @@ async function loadProjects() {
   byId('empty-project').hidden = Boolean(selectedProject);
   syncProjectHeader();
   byId('projects-count').textContent = String(projects.length);
+  byId('projects-count-label').textContent = projectCountLabel(projects.length);
   byId('project-panels').hidden = !selectedProject;
   if (selectedProject) await loadDetails();
   else { currentProviders = []; byId('providers-count').textContent = '0'; byId('keys-count').textContent = '0'; }
@@ -299,6 +310,8 @@ byId('logout').addEventListener('click', () => {
   for(const id of ['projects-count','providers-count','keys-count','archived-count']) byId(id).textContent = '0';
   byId('keys-count-label').textContent = 'Chaves ativas';
   byId('providers-count-label').textContent = 'Provedores ativos';
+  byId('projects-count-label').textContent = 'Projetos';
+  byId('nav-scroll-hint').hidden = true;
   byId('project-management').hidden = true;
   byId('archived-projects').hidden = true;
   byId('provider-tie-warning').hidden = true;
