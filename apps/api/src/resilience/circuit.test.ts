@@ -9,6 +9,14 @@ describe('CircuitBreaker',()=>{
     now=1001;expect(cb.isAvailable('a')).toBe(true);
     cb.success('a');expect(cb.snapshot()).toEqual([]);
   });
+  it('limits half-open state to a single probe and honors explicit cooldowns',()=>{
+    let now=0;const cb=new CircuitBreaker(1,1000,()=>now);
+    cb.failure('a',5000);expect(cb.retryAfter('a')).toBe(5);
+    cb.success('a');expect(cb.isAvailable('a')).toBe(false);
+    now=5001;expect(cb.tryAcquire('a')).toBe(true);
+    expect(cb.tryAcquire('a')).toBe(false);
+    cb.success('a');expect(cb.isAvailable('a')).toBe(true);
+  });
   it('forgets a disabled provider without altering unrelated circuits',()=>{
     const cb=new CircuitBreaker();
     cb.failure('resend-id');cb.failure('brevo-id');

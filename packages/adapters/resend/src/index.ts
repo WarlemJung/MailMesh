@@ -4,7 +4,7 @@ import { ProviderError } from '@mailmesh/core';
 export function resend(token: string, request = fetch): EmailProviderAdapter {
   return {
     id: 'resend',
-    async send({ idempotencyKey, ...message }) {
+    async send({ idempotencyKey, replyTo, ...message }) {
       const response = await request('https://api.resend.com/emails', {
         method: 'POST',
         redirect: 'error',
@@ -14,7 +14,7 @@ export function resend(token: string, request = fetch): EmailProviderAdapter {
           'Content-Type': 'application/json',
           'Idempotency-Key': idempotencyKey,
         },
-        body: JSON.stringify(message),
+        body: JSON.stringify({...message, ...(replyTo ? {reply_to:replyTo} : {})}),
       });
       if (!response.ok) {
         await response.body?.cancel();

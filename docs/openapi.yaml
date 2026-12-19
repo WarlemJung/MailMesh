@@ -23,7 +23,8 @@ components:
     Email:
       type: object
       additionalProperties: false
-      required: [from, to, subject, text, idempotencyKey]
+      required: [from, to, subject, idempotencyKey]
+      anyOf: [{required: [text]}, {required: [html]}]
       properties:
         from:
           type: string
@@ -36,6 +37,10 @@ components:
           items: {type: string, format: email}
         subject: {type: string, minLength: 1, maxLength: 255}
         text: {type: string, minLength: 1, maxLength: 100000}
+        html: {type: string, minLength: 1, maxLength: 500000}
+        replyTo: {type: string, format: email}
+        cc: {type: array, minItems: 1, maxItems: 50, uniqueItems: true, items: {type: string, format: email}}
+        bcc: {type: array, minItems: 1, maxItems: 50, uniqueItems: true, items: {type: string, format: email}}
         idempotencyKey: {type: string, pattern: '^[a-zA-Z0-9._/-]{1,128}$'}
 paths:
   /health:
@@ -170,6 +175,8 @@ paths:
               properties:
                 kind: {type: string, enum: [resend, brevo]}
                 priority: {type: integer, minimum: 0, maximum: 10000}
+                accountId: {type: string, minLength: 1, maxLength: 100}
+                weight: {type: integer, minimum: 1, maximum: 100}
                 token: {type: string, minLength: 8, maxLength: 2000}
       responses:
         '201': {description: Provider added and credential encrypted}
@@ -192,6 +199,7 @@ paths:
               required: [priority]
               properties:
                 priority: {type: integer, minimum: 0, maximum: 10000}
+                weight: {type: integer, minimum: 1, maximum: 100}
       responses:
         '200': {description: Updated provider metadata without the token}
         '400': {description: Invalid priority}
@@ -277,7 +285,7 @@ paths:
         '200': {description: Pending delivery reconciled with an audit record}
         '400': {description: Missing providerMessageId for accepted decision}
         '404': {description: Project not found}
-        '409': {description: Delivery is not pending}
+        '409': {description: Delivery is not uncertain (including active processing)}
         '503': {description: Storage unavailable}
   /v1/admin/projects/{projectId}/deliveries/reconciliations:
     parameters:
@@ -289,3 +297,124 @@ paths:
         '200': {description: Latest project reconciliation records}
         '404': {description: Project not found}
         '503': {description: Storage unavailable}
+
+  /v1/admin/provider-kinds:
+    get:
+      operationId: listProviderKinds
+      security: [{admin: []}]
+      responses:
+        '200': {description: Registered adapter catalog}
+  /v1/admin/provider-accounts:
+    get:
+      operationId: listProviderAccounts
+      security: [{admin: []}]
+      responses:
+        '200': {description: Shared upstream accounts and current usage}
+    post:
+      operationId: createProviderAccount
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, name, perMinute, daily]
+              properties:
+                kind: {type: string, enum: [resend, brevo]}
+                name: {type: string, minLength: 1, maxLength: 100}
+                perMinute: {type: integer, minimum: 1, maximum: 1000000}
+                daily: {type: integer, minimum: 1, maximum: 1000000000}
+                monthly: {type: [integer, 'null'], minimum: 1, maximum: 1000000000}
+      responses:
+        '201': {description: Account created}
+  /v1/admin/provider-accounts/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, maxLength: 100}}
+    patch:
+      operationId: updateProviderAccount
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [perMinute, daily]
+              properties:
+                perMinute: {type: integer, minimum: 1, maximum: 1000000}
+                daily: {type: integer, minimum: 1, maximum: 1000000000}
+                monthly: {type: [integer, 'null'], minimum: 1, maximum: 1000000000}
+      responses:
+        '200': {description: Account limits updated}
+        '404': {description: Account not found}
+  /v1/admin/provider-credentials:
+    get:
+      operationId: listProviderCredentials
+      security: [{admin: []}]
+      responses:
+        '200': {description: Credential metadata without secrets}
+    post:
+      operationId: createProviderCredential
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [accountId, token]
+              properties:
+                accountId: {type: string, minLength: 1, maxLength: 100}
+                token: {type: string, minLength: 8, maxLength: 2000}
+      responses:
+        '201': {description: Encrypted credential created}
+        '404': {description: Account not found}
+  /v1/admin/provider-credentials/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: disableProviderCredential
+      security: [{admin: []}]
+      responses:
+        '204': {description: Credential disabled globally}
+        '404': {description: Credential unavailable}
+  /v1/admin/projects/{projectId}/provider-links:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: linkProviderCredential
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [credentialId, priority]
+              properties:
+                credentialId: {type: string, format: uuid}
+                priority: {type: integer, minimum: 0, maximum: 10000}
+                weight: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '201': {description: Project linked to reusable credential}
+        '409': {description: Duplicate or unavailable credential link}
+  /v1/admin/metrics:
+    get:
+      operationId: getManagedMetrics
+      security: [{admin: []}]
+      responses:
+        '200': {description: Per-process routing counters and persistent account usage}
+  /v1/admin/projects/{projectId}/deliveries/attempts:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listDispatchAttempts
+      security: [{admin: []}]
+      responses:
+        '200': {description: Recent dispatch states and upstream identifiers without email content}
+        '404': {description: Unknown project}

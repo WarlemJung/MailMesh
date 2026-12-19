@@ -381,6 +381,111 @@ describe('managed control plane',()=>{
     expect((await send(a.token,'alpha')).statusCode).toBe(202);
   });
 });
+describe('hybrid routing and delivery ownership',()=>{
+  const send=(app:ReturnType<typeof buildApp>,token:string,idempotencyKey:string,extra:Record<string,unknown>={})=>
+    app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+token},payload:{...sender,idempotencyKey,...extra}});
+  const admin=(app:ReturnType<typeof buildApp>,url:string,payload?:Record<string,unknown>)=>
+    app.inject({method:payload?'POST':'GET',url,headers:adminHeaders,...(payload?{payload}:{})});
+  it('cannot reconcile an in-flight reservation, and sends only once',async()=>{
+    let start!:()=>void, finish!:()=>void;
+    const running=new Promise<void>(resolve=>start=resolve), paused=new Promise<void>(resolve=>finish=resolve);
+    let calls=0;
+    const {app}=setup(()=>({id:'stub',send:async()=>{calls++;start();await paused;return {accepted:true,providerMessageId:'one'};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-test-token');
+    const first=send(app,key.token,'race');
+    await running;
+    try {
+      const base='/v1/admin/projects/'+id+'/deliveries';
+      expect((await admin(app,base+'/inspect',{idempotencyKey:'race'})).json().phase).toBe('processing');
+      for (const decision of ['not_accepted','accepted']) {
+        const response=await admin(app,base+'/reconcile',{idempotencyKey:'race',decision,providerMessageId:'manual',confirmation:'I_HAVE_CHECKED_PROVIDER_RECORDS'});
+        expect(response.statusCode).toBe(409);
+      }
+      expect((await send(app,key.token,'race')).json().error).toBe('idempotency_pending');
+    } finally {finish();}
+    expect((await first).statusCode).toBe(202);
+    expect((await send(app,key.token,'race')).json()).toMatchObject({replayed:true,providerMessageId:'one'});
+    expect(calls).toBe(1);
+  });
+  it('balances equal priority by weight and preserves higher-priority failover',async()=>{
+    const calls:string[]=[];
+    const {app}=setup(kind=>({id:kind,send:async()=>{calls.push(kind);return {accepted:true,providerMessageId:'msg-'+calls.length};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    const base='/v1/admin/projects/'+id+'/providers';
+    await admin(app,base,{kind:'resend',priority:0,weight:3,token:'resend-private-token'});
+    await admin(app,base,{kind:'brevo',priority:0,weight:1,token:'brevo-private-token'});
+    await admin(app,base,{kind:'brevo',priority:1,weight:100,token:'backup-private-token'});
+    const results=await Promise.all(Array.from({length:20},(_,i)=>send(app,key.token,'balance-'+i)));
+    expect(results.every(r=>r.statusCode===202)).toBe(true);
+    expect(calls.filter(k=>k==='resend')).toHaveLength(15);
+    expect(calls.filter(k=>k==='brevo')).toHaveLength(5);
+    expect((await admin(app,'/v1/admin/metrics')).json().routing.accepted).toBe(20);
+  });
+  it('shares account quota across projects and credentials, with independent account fallback',async()=>{
+    const calls:string[]=[];
+    const {app}=setup((kind,token)=>({id:kind,send:async()=>{calls.push(token);return {accepted:true,providerMessageId:'msg-'+calls.length};}}));
+    const a=await project(app,'a'),b=await project(app,'b'),ka=await issueKey(app,a),kb=await issueKey(app,b);
+    const account=(await admin(app,'/v1/admin/provider-accounts',{kind:'resend',name:'shared',perMinute:10,daily:2})).json().id;
+    const credential=(await admin(app,'/v1/admin/provider-credentials',{accountId:account,token:'shared-private-token'})).json().id;
+    for(const id of [a,b]) {
+      expect((await admin(app,'/v1/admin/projects/'+id+'/provider-links',{credentialId:credential,priority:0})).statusCode).toBe(201);
+    }
+    expect((await admin(app,'/v1/admin/projects/'+a+'/provider-links',{credentialId:credential,priority:0})).statusCode).toBe(409);
+    await admin(app,'/v1/admin/projects/'+b+'/providers',{kind:'resend',accountId:account,priority:0,token:'other-private-token'});
+    await addProvider(app,b,'brevo',1,'backup-private-token');
+    expect((await send(app,ka.token,'one')).statusCode).toBe(202);
+    expect((await send(app,kb.token,'two')).statusCode).toBe(202);
+    expect((await send(app,kb.token,'three')).json().provider).toBe('brevo');
+    expect((await send(app,ka.token,'four')).statusCode).toBe(429);
+    expect(calls).toHaveLength(3);
+    const data=await admin(app,'/v1/admin/provider-accounts');
+    expect(data.json().usage.find((u:{accountId:string})=>u.accountId===account).recipients).toBe(2);
+    expect((await admin(app,'/v1/admin/provider-credentials')).body).not.toContain('private-token');
+    expect((await app.inject({method:'DELETE',url:'/v1/admin/provider-credentials/'+credential,headers:adminHeaders})).statusCode).toBe(204);
+    expect((await send(app,ka.token,'five')).json().error).toBe('no_provider');
+  });
+  it('enforces monthly quota and persists per-attempt outcomes without message contents',async()=>{
+    let sent=0;
+    const {app}=setup(kind=>({id:kind,send:async()=>({accepted:true,providerMessageId:'id-'+(++sent)})}));
+    const id=await project(app),key=await issueKey(app,id);
+    const account=(await admin(app,'/v1/admin/provider-accounts',{kind:'resend',name:'monthly',perMinute:10,daily:10,monthly:1})).json().id;
+    await admin(app,'/v1/admin/projects/'+id+'/providers',{kind:'resend',accountId:account,priority:0,token:'monthly-secret-token'});
+    expect((await send(app,key.token,'one')).statusCode).toBe(202);
+    const blocked=await send(app,key.token,'two');
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+    const attempts=await admin(app,'/v1/admin/projects/'+id+'/deliveries/attempts');
+    expect(attempts.json().attempts).toMatchObject([{state:'accepted',upstream_message_id:'id-1'}]);
+    expect(attempts.body).not.toContain('Hello');
+    expect(attempts.body).not.toContain('monthly-secret-token');
+    const usage=(await admin(app,'/v1/admin/provider-accounts')).json().usage;
+    expect(usage.find((u:{accountId:string})=>u.accountId===account).monthly).toBe(1);
+  });
+  it('honors account cooldown and never retries another key on the same rate-limited account',async()=>{
+    const calls:string[]=[];
+    const {app}=setup((kind,token)=>({id:kind,send:async()=>{calls.push(token);if(kind==='resend')throw new ProviderError(429,'60');return {accepted:true,providerMessageId:'ok'};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-key-first');
+    await addProvider(app,id,'resend',0,'resend-key-second');
+    await addProvider(app,id,'brevo',1,'brevo-key-backup');
+    expect((await send(app,key.token,'first')).json().provider).toBe('brevo');
+    expect((await send(app,key.token,'next')).json().provider).toBe('brevo');
+    expect(calls.filter(x=>x.startsWith('resend'))).toHaveLength(1);
+  });
+  it('supports HTML-only content, includes all recipients in quota and fingerprints the richer content',async()=>{
+    let captured:unknown;
+    const {app}=setup(()=>({id:'stub',send:async m=>{captured=m;return {accepted:true,providerMessageId:'html'};}}),{daily:3});
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-token-html');
+    const payload={text:undefined,html:'<h1>Hello</h1>',cc:['cc@example.org'],bcc:['bcc@example.org'],replyTo:'reply@example.org'};
+    expect((await send(app,key.token,'html',payload)).statusCode).toBe(202);
+    expect(captured).toMatchObject({html:payload.html,cc:payload.cc,bcc:payload.bcc,replyTo:payload.replyTo});
+    expect((await send(app,key.token,'html',{...payload,html:'changed'})).json().error).toBe('idempotency_conflict');
+    expect((await send(app,key.token,'missing',{text:undefined})).statusCode).toBe(400);
+    expect((await send(app,key.token,'next')).json().error).toBe('daily_quota');
+  });
+});
 describe('Brevo adapter',()=>{
   it('sends mapped payload without exposing credential in body',async()=>{
     const calls:{url:string; init?:RequestInit}[]=[];

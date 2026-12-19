@@ -16,6 +16,10 @@ export function brevo(token: string, request: typeof fetch = fetch): EmailProvid
           to: message.to.map(email => ({ email })),
           subject: message.subject,
           textContent: message.text,
+          htmlContent: message.html,
+          ...(message.replyTo ? {replyTo: {email:message.replyTo}} : {}),
+          cc: message.cc?.map(email => ({email})),
+          bcc: message.bcc?.map(email => ({email})),
         }),
       });
       if (!response.ok) {

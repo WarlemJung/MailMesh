@@ -2,7 +2,11 @@ export interface EmailMessage {
   readonly from: string;
   readonly to: readonly string[];
   readonly subject: string;
-  readonly text: string;
+  readonly text?: string;
+    readonly html?: string;
+    readonly replyTo?: string;
+    readonly cc?: readonly string[];
+    readonly bcc?: readonly string[];
   readonly idempotencyKey: string;
 }
 export interface DeliveryResult {

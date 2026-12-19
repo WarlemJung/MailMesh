@@ -2,7 +2,7 @@
 
 **Experimental open-source self-hosted email API.** Node.js 24 / pnpm 9.15.4.
 
-Supports a legacy single-provider Resend endpoint `POST /emails` and an opt-in managed API `POST /v1/emails` with project-scoped keys, AES-256-GCM-encrypted provider secrets and deterministic Resend/Brevo routing.
+Supports a legacy single-provider Resend endpoint `POST /emails` and an opt-in managed API `POST /v1/emails` with project-scoped keys, AES-256-GCM-encrypted provider secrets and hybrid priority/weighted least-used Resend/Brevo routing with account-wide budgets and reusable credentials.
 
 Start (cross-platform, without requiring `pnpm` in `PATH`):
 
@@ -24,6 +24,9 @@ The root `test` and `typecheck` scripts invoke `corepack pnpm -r`, so they also 
 - [x] Resend adapter and durable local idempotency
 - [x] Brevo adapter and safe fallback after definitive rejection
 - [x] Per-project keys and encrypted provider credentials
+- [x] Shared upstream accounts and reusable credentials, priority tiers, weighted dispatch and persistent account quotas
+- [x] HTML, CC, BCC, Reply-To and fenced delivery reconciliation
+- [x] Persistent dispatch attempt history and managed metrics
 - [x] Mobile-first administrative console (Vite + TypeScript) at /dashboard
 - [ ] React component refactor and full self-service onboarding
 - [ ] Provider webhooks and delivery status

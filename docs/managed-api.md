@@ -50,7 +50,7 @@ curl -X POST http://127.0.0.1:3000/v1/admin/projects/PROJECT_ID/providers \
   -d '{"kind":"resend","priority":0,"token":"YOUR_RESEND_API_KEY"}'
 ```
 
-Repeat with `kind:"brevo"`, `priority:1`. Provider credentials use AES-256-GCM at rest. Lower `priority` values are attempted first. Equal priorities are allowed for compatibility but tie-break by provider UUID; avoid accidental ties. To change priority without rotating a credential, use `PATCH /v1/admin/projects/:projectId/providers/:id` with JSON `{"priority":1}`. Routing changes affect new sends only; accepted replays remain unchanged. **There is no automatic provider discovery.**
+Repeat with `kind:"brevo"`, `priority:0` to balance healthy providers, or `priority:1` for a backup tier. Credentials use AES-256-GCM at rest; new credentials use a derived encryption key and authenticated credential/account IDs. Within equal priority, choose the lowest daily recipient usage divided by weight (1–100, default 1), then binding UUID. Usage and reservation are atomic in SQLite. Existing distinct priorities retain their original meaning. To change priority without rotating a credential, use `PATCH /v1/admin/projects/:projectId/providers/:id` with JSON `{"priority":1}`. Routing changes affect new sends only; accepted replays remain unchanged. **There is no automatic provider discovery.**
 
 ## Send a message
 
@@ -65,7 +65,7 @@ Response `202` means *accepted by the provider*, **not delivered**. Reusing the 
 
 Only definite provider rejections `401/403/429` trigger a next-provider attempt. On timeouts, `409`, `5xx`, crashes or network uncertainty, the idempotency record stays pending and **automatic fallback is prohibited** to avoid duplicate delivery. Pending states need manual reconciliation against provider records. Structured provider-rejection logs contain provider kind, provider ID and upstream HTTP status, but never the API token or provider response body.
 
-Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. The legacy /emails route retains its own global budget. No queue, webhooks, distributed cluster or guaranteed delivery is implemented yet. There is an internal TypeScript client and a local administration dashboard, but no stable published npm SDK or public multi-tenant control plane. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
+Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. The legacy /emails route retains its own global budget. No durable job queue, webhooks, distributed cluster or guaranteed delivery is implemented yet. There is an internal TypeScript client and a local administration dashboard, but no stable published npm SDK or public multi-tenant control plane. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
 
 ## Admin endpoints
 
@@ -91,7 +91,7 @@ When an upstream response is ambiguous, the idempotency reservation stays pendin
 - Use `"decision":"not_accepted"` **only if you verified the provider did not accept the message**. This clears the reservation and permits one new send.
 - `GET /v1/admin/projects/:projectId/deliveries/reconciliations` lists the 100 most recent audit entries for the project.
 
-Reconciliation is allowed only for pending records and writes an audit trail. An incorrect manual declaration of non-acceptance can cause duplicate mail. Backup the local SQLite files and monitor their size.
+Reconciliation is allowed only for pending records with phase `uncertain`, never `processing`; each update is fenced by the unique reservation ID. Reconciliation writes an audit trail. An incorrect manual declaration of non-acceptance can cause duplicate mail. Backup the local SQLite files and monitor their size.
 
 ## Projeto desativado (soft-deactivation)
 
@@ -114,3 +114,40 @@ When all attempted providers definitively reject, an upstream `429` takes preced
 ### Limpeza de circuitos em desativação administrativa
 
 Quando um provedor é desabilitado via `DELETE /v1/admin/projects/:projectId/providers/:id`, seu estado transitório de circuit breaker é descartado após confirmação da atualização; ao desativar um projeto, são descartadas as entradas de seus provedores. Nenhum token, entrega ou registro persistente é apagado. O estado de circuitos permanece por processo e não constitui histórico de auditoria. Requisições já em andamento podem terminar após a desativação; a limpeza cobre operações administrativas concluídas, não é um mecanismo de cancelamento de requisições em trânsito.
+
+## Shared account and credential registry
+
+The API is authoritative; the dashboard can register a project provider against an existing account. It does not yet offer all pool administration actions. Register the actual upstream account once and reuse it across projects. Multiple API tokens belonging to the same upstream account **must share one account ID**; they do not multiply provider quotas. Do not use accounts to circumvent upstream limits or anti-abuse policies.
+
+All routes require the admin bearer key.
+
+| Method / path | JSON request |
+|---|---|
+| GET /v1/admin/provider-kinds | — |
+| GET /v1/admin/provider-accounts | — (includes current usage) |
+| POST /v1/admin/provider-accounts | `{"kind":"resend","name":"Production","perMinute":10,"daily":100,"monthly":3000}` |
+| PATCH /v1/admin/provider-accounts/:id | `{"perMinute":10,"daily":100,"monthly":3000}` |
+| GET /v1/admin/provider-credentials | — (metadata only) |
+| POST /v1/admin/provider-credentials | `{"accountId":"ACCOUNT_UUID","token":"SECRET"}` |
+| DELETE /v1/admin/provider-credentials/:id | — (disables across all linked projects) |
+| POST /v1/admin/projects/:projectId/provider-links | `{"credentialId":"CREDENTIAL_UUID","priority":0,"weight":1}` |
+| GET /v1/admin/metrics | — (process counters and persistent account usage) |
+| GET /v1/admin/projects/:projectId/deliveries/attempts | — (100 latest dispatch attempts, no email content or token) |
+
+For backwards compatibility, POST /v1/admin/projects/:projectId/providers creates a credential and a link in one transaction. Optional fields: accountId (defaults to KIND:default), weight (defaults to 1). PATCH .../providers/:id accepts priority and optional weight. Disabling a binding does not disable other projects' links; disable the global credential to exclude all links.
+
+Default accounts have locally selected limits of 60 attempts/min and 1,000 recipients/day, **not verified service plan limits**. Set them to match your actual provider plan before use. Monthly is optional and nullable; omitted on PATCH means unchanged. Limits use UTC fixed windows (minute/day/calendar month) and conservatively count all dispatch attempts including definitive rejections and CC/BCC recipients. Upstream Retry-After cools down the whole account in memory. Cooldowns and circuit breaker state reset on restart; persistent limits do not. Legacy /emails remains a separate budget and must not use the same upstream account in parallel if you rely on managed accounting.
+
+## Rich messages
+
+The request may contain text, html, or both; cc, bcc and replyTo are optional. The same payload and key replays acceptance. Changes to richer fields participate in the fingerprint. Existing text-only fingerprints remain compatible.
+
+## Interrupted process recovery
+
+An interrupted delivery remains in phase processing and cannot be reconciled online. Stop **all** MailMesh processes that access the ledger, take a consistent backup, then run from the repository:
+
+```sh
+corepack pnpm --filter @mailmesh/api exec tsx src/storage/recover.ts /absolute/path/mailmesh.sqlite ALL_MAILMESH_PROCESSES_STOPPED
+```
+
+This changes processing rows and attempts to uncertain, never clears them or retries a message. Restart and inspect provider records before manually reconciling. Do not run the command while any process can dispatch from the ledger. A lease timeout alone cannot prove delivery did not occur. Automatic migrations preserve existing project keys, binding IDs, accepted replays and legacy secret ciphertext. Back up both databases and master key before upgrade. Rolling back to an old binary requires restoring the pre-upgrade backup.

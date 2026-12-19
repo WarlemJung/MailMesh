@@ -43,7 +43,7 @@ Um resultado incerto continua exigindo inspeção ou reconciliação no backend;
 
 ## Prioridade e roteamento
 
-No painel **Provedores**, o administrador pode editar a prioridade de um provedor ativo sem recadastrar sua credencial (API PATCH autenticada). O formulário sugere `max(prioridades ativas) + 1`, limitado a 10000. O frontend sinaliza empates entre provedores ativos e exige confirmação para criar outro empate, pois o desempate é por UUID. A alteração afeta somente os próximos envios; replays idempotentes não fazem novo roteamento.
+No painel **Provedores**, o administrador pode editar a prioridade de um provedor ativo sem recadastrar sua credencial (API PATCH autenticada). O formulário sugere a menor prioridade ativa, para distribuir carga entre provedores da mesma faixa. A prioridade maior permanece reservada para contingência. A lista de tipos e contas vem da API; o cadastro aceita peso entre 1 e 100. O gerenciamento completo de contas e vínculos reutilizáveis permanece disponível pela API administrativa. A alteração afeta somente os próximos envios; replays idempotentes não fazem novo roteamento.
 
 ## Gerenciamento de projetos
 

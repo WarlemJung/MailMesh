@@ -1,22 +1,9 @@
+import { emailSchema } from './email-schema.js';
 import { openLedger } from '../storage/ledger.js';
 import Fastify from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
 import { ProviderError } from '@mailmesh/core';
-
-const email = { type: 'string', format: 'email', maxLength: 254 };
-const schema = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['from', 'to', 'subject', 'text', 'idempotencyKey'],
-  properties: {
-    from: email,
-    to: { type: 'array', items: email, minItems: 1, maxItems: 50, uniqueItems: true },
-    subject: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[^\\r\\n]+$' },
-    text: { type: 'string', minLength: 1, maxLength: 100000 },
-    idempotencyKey: { type: 'string', pattern: '^[a-zA-Z0-9._/-]{1,128}$' },
-  },
-};
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
@@ -54,7 +41,7 @@ export function buildApp(key?: string, provider?: EmailProviderAdapter, dbPath =
   });
   app.get('/health', async () => ({ status: 'ok', service: 'mailmesh-api' }));
   app.post<{ Body: EmailMessage }>('/emails', {
-    schema: { body: schema },
+    schema: { body: emailSchema },
     async onRequest(req, reply) {
       if (!authorized(req.headers.authorization)) {
         return reply.code(401).send({ error: 'unauthorized' });
@@ -105,12 +92,14 @@ export function buildApp(key?: string, provider?: EmailProviderAdapter, dbPath =
           }
           return reply.code(422).send({ error: 'provider_validation' });
         }
-        if (status === 409) return reply.code(409).send({ error: 'provider_conflict' });
+        if (status === 409) { try { claim.uncertain(); } catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); } return reply.code(409).send({ error: 'provider_conflict' }); }
       }
       if (error instanceof Error && error.name === 'TimeoutError') {
+        try { claim.uncertain(); } catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
         return reply.code(504).send({ error: 'provider_timeout' });
       }
     }
+    try { claim.uncertain(); } catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
     return reply.code(502).send({ error: 'delivery_uncertain' });
   });
   return app;

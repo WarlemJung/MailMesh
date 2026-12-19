@@ -18,6 +18,7 @@ export interface AdapterContractFixture {
   readonly id: string;
   create(request: typeof fetch): EmailProviderAdapter;
   successBody: unknown;
+  expectedMessageId: string;
   expectedUrl: string;
   expectedBody: unknown;
   assertHeaders(headers: Headers): void;
@@ -39,7 +40,7 @@ export function runAdapterContract(fixture: AdapterContractFixture): void {
       const result = await adapter.send(exampleMessage);
       expect(result).toEqual({
         accepted: true,
-        providerMessageId: fixture.id === 'resend' ? 'resend-accepted' : 'brevo-accepted',
+        providerMessageId: fixture.expectedMessageId,
       });
       expect(request).toHaveBeenCalledTimes(1);
       const [url, init] = request.mock.calls[0]!;

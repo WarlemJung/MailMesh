@@ -5,7 +5,9 @@ const testSend = createTestSendTracker();
 let noticeTimer: number | undefined;
 let testSendBusy = false;
 type Project = { id: string; name: string; active: number };
-type Provider = { id: string; kind: string; priority: number; enabled: number };
+type Provider = { id: string; kind: string; priority: number; enabled: number; weight:number; accountId:string };
+type ProviderAccount = {id:string;kind:string;name:string};
+let providerAccounts:ProviderAccount[]=[];
 type ProjectKey = { id: string; name: string; revoked: number };
 type SendResult = { accepted: boolean; provider?: string; providerMessageId: string; replayed?: boolean };
 let adminKey = '';
@@ -149,9 +151,20 @@ async function loadProjects() {
   else { currentProviders = []; byId('providers-count').textContent = '0'; byId('keys-count').textContent = '0'; }
   showView(activeView);
 }
-function makeProviderRow(p: Provider, peers: Provider[], projectId: string): HTMLElement {
+function syncAccountSelect() {
+  const select=byId<HTMLSelectElement>('provider-account');
+  const kind=value('provider-type');
+  select.replaceChildren();
+  for(const account of providerAccounts.filter(a=>a.kind===kind)){
+    const option=document.createElement('option');
+    option.value=account.id;option.textContent=account.name;
+    select.append(option);
+  }
+}
+byId('provider-type').addEventListener('change',syncAccountSelect);
+function makeProviderRow(p: Provider, projectId: string): HTMLElement {
   const row = record(p.kind.toUpperCase(),
-    'Prioridade: ' + p.priority + ' • ' + (p.enabled ? 'Ativo' : 'Desativado'),
+    'Prioridade: ' + p.priority + ' • Peso: '+p.weight+' • ' + (p.enabled ? 'Ativo' : 'Desativado'),
     p.enabled ? 'Desativar' : 'Desativado', () => {
       if (!p.enabled || !window.confirm('Desativar este provedor? Novos envios deixarão de utilizá-lo.')) return;
       void execute(async () => {
@@ -200,8 +213,6 @@ function makeProviderRow(p: Provider, peers: Provider[], projectId: string): HTM
     if (!Number.isSafeInteger(priority) || priority < 0 || priority > 10000) {
       notice('A prioridade deve ser um inteiro entre 0 e 10000.',true); return;
     }
-    if (peers.some(other=>other.enabled && other.id!==p.id && other.priority===priority) &&
-        !window.confirm('Já existe um provedor ativo com essa prioridade. O empate será resolvido pelo UUID, não pela ordem visual. Continuar?')) return;
     void execute(async () => {
       if (selectedProject !== decodeURIComponent(projectId)) return;
       save.disabled = true;
@@ -222,24 +233,33 @@ async function loadDetails() {
   if (!selectedProject) return;
   const expectedProject = selectedProject;
   const projectId = encodeURIComponent(selectedProject);
-  const [providerData, keyData] = await Promise.all([
+  const [providerData, keyData, accountData, kindData] = await Promise.all([
     json<{providers: Provider[]}>(`/v1/admin/projects/${projectId}/providers`),
     json<{keys: ProjectKey[]}>(`/v1/admin/projects/${projectId}/keys`),
+    json<{accounts:ProviderAccount[]}>('/v1/admin/provider-accounts'),
+    json<{kinds:string[]}>('/v1/admin/provider-kinds'),
   ]);
   if (selectedProject !== expectedProject) return;
   const providers = byId('providers-list');
   providers.replaceChildren();
   currentProviders = providerData.providers;
-  for (const p of currentProviders) providers.appendChild(makeProviderRow(p,currentProviders,projectId));
+  providerAccounts=accountData.accounts;
+  const kindSelect=byId<HTMLSelectElement>('provider-type');
+  const previousKind=kindSelect.value;kindSelect.replaceChildren();
+  for(const kind of kindData.kinds) {
+    const option=document.createElement('option');option.value=kind;option.textContent=kind[0]!.toUpperCase()+kind.slice(1);kindSelect.append(option);
+  }
+  if(kindData.kinds.includes(previousKind))kindSelect.value=previousKind;
+  syncAccountSelect();
+  for (const p of currentProviders) providers.appendChild(makeProviderRow(p,projectId));
   const enabled = currentProviders.filter(p=>p.enabled);
-  const maximum = enabled.reduce((n,p)=>Math.max(n,p.priority),-1);
-  const suggested = Math.min(10000,maximum+1);
+  const suggested = enabled.length ? Math.min(...enabled.map(p=>p.priority)) : 0;
   byId<HTMLInputElement>('provider-priority').value = String(suggested);
-  byId('provider-priority-hint').textContent = 'Sugestão: ' + suggested + ' (após os provedores ativos).';
+  byId('provider-priority-hint').textContent = 'Sugestão: ' + suggested + ' (mesma faixa para distribuir carga).';
   const duplicates = enabled.filter((p,i)=>enabled.some((other,j)=>j!==i && other.priority===p.priority));
   const warning = byId('provider-tie-warning');
   warning.hidden = duplicates.length===0;
-  warning.textContent = duplicates.length ? 'Atenção: provedores ativos compartilham prioridade. O desempate usa o UUID, e não a ordem de cadastro. Edite a prioridade para definir o roteamento.' : '';
+  warning.textContent = duplicates.length ? 'Provedores com a mesma prioridade dividem a carga conforme seus pesos.' : '';
   if (!providerData.providers.length) {
     const empty = label('Nenhum provedor cadastrado. Abra “Adicionar provedor” para começar.');
     empty.className = 'empty-list';
@@ -292,7 +312,7 @@ byId<HTMLFormElement>('login-form').addEventListener('submit', event => {
   });
 });
 byId('logout').addEventListener('click', () => {
-  adminKey = ''; selectedProject = ''; projects = []; currentProviders = [];
+  adminKey = ''; selectedProject = ''; projects = []; currentProviders = []; providerAccounts=[];
   byId('gate').hidden = false;
   byId('app').hidden = true;
   byId('logout').hidden = true;
@@ -383,12 +403,9 @@ byId<HTMLFormElement>('new-provider').addEventListener('submit', event => {
   event.preventDefault();
   void execute(async()=>{
     const token = value('provider-token');
-    const requestedPriority = Number(value('provider-priority'));
-    if (currentProviders.some(p=>p.enabled && p.priority===requestedPriority) &&
-        !window.confirm('Já existe um provedor ativo com esta prioridade. O desempate usa UUID. Continuar?')) return;
     await json(`/v1/admin/projects/${encodeURIComponent(selectedProject)}/providers`,{
       method:'POST',
-      body:JSON.stringify({kind:value('provider-type'),priority:Number(value('provider-priority')),token}),
+      body:JSON.stringify({kind:value('provider-type'),priority:Number(value('provider-priority')),weight:Number(value('provider-weight')),accountId:value('provider-account'),token}),
     });
     byId<HTMLInputElement>('provider-token').value='';
     await loadDetails();

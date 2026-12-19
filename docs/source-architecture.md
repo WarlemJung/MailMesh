@@ -6,7 +6,7 @@ MailMesh is a strict TypeScript pnpm monorepo. The API is an executable applicat
 
 - `packages/core`: provider-neutral `EmailMessage`, `EmailProviderAdapter`, `DeliveryResult`, `selectProvider` and the initial `MailMeshClient`. The API **does** import `@mailmesh/core`. Its TypeScript source export is intended for the monorepo and is not yet a stable published npm SDK.
 - `apps/api/src/http`: Fastify routes, request authentication, schema validation and dashboard static asset serving. `dashboard-routes.ts` is backend routing, distinct from the frontend in `apps/api/dashboard`.
-- `apps/api/src/control`: project registry, revocable keys and encrypted provider credentials.
+- `apps/api/src/control`: project registry, revocable keys, upstream accounts, reusable credentials and project-specific weighted bindings. The adapter registry defines the provider catalogue.
 - `apps/api/src/storage`: SQLite delivery ledger, idempotency, per-project quotas and reconciliation.
 - `apps/api/src/resilience`: process-local circuit breaker.
 - `apps/api/src/server.ts`: application composition and runtime configuration.
