@@ -8,6 +8,8 @@ export class CircuitBreaker {
     return !state || state.until <= this.now();
   }
   success(id: string): void { this.states.delete(id); }
+  /** Forget a provider removed from routing; unlike success, no delivery is implied. */
+  forget(id: string): void { this.states.delete(id); }
   failure(id: string): void {
     const previous=this.states.get(id);
     const failures=(previous?.failures ?? 0)+1;

@@ -110,3 +110,7 @@ Admin routes and `POST /v1/emails` use separate, per-process, per-source-IP auth
 ### Mixed provider rejection and ambiguous adapter result
 
 When all attempted providers definitively reject, an upstream `429` takes precedence over a later `401/403`: MailMesh returns `429 provider_rate_limit` with the available `Retry-After`. An adapter returning `accepted:false` is handled as uncertain: increment its circuit failure count, retain the pending claim and do not retry/fallback automatically.
+
+### Limpeza de circuitos em desativação administrativa
+
+Quando um provedor é desabilitado via `DELETE /v1/admin/projects/:projectId/providers/:id`, seu estado transitório de circuit breaker é descartado após confirmação da atualização; ao desativar um projeto, são descartadas as entradas de seus provedores. Nenhum token, entrega ou registro persistente é apagado. O estado de circuitos permanece por processo e não constitui histórico de auditoria. Requisições já em andamento podem terminar após a desativação; a limpeza cobre operações administrativas concluídas, não é um mecanismo de cancelamento de requisições em trânsito.

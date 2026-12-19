@@ -282,6 +282,30 @@ describe('managed control plane',()=>{
     expect(result.json().error).toBe('provider_rate_limit');
     expect(calls).toEqual(['resend','brevo']);
   });
+  it('cleans stale circuit entries when providers are disabled or projects deactivated',async()=>{
+    const {app}=setup(kind=>({id:kind,send:async()=>{throw new ProviderError(401);}}));
+    const id=await project(app),key=await issueKey(app,id);
+    const resendId=(await addProvider(app,id,'resend',0,'resend-token-123456')).json().id as string;
+    const send=(suffix:string)=>app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+key.token},
+      payload:{...sender,idempotencyKey:'circuit-test-'+suffix}});
+    const circuits=async()=>{
+      const r=await app.inject({url:'/v1/admin/circuits',headers:adminHeaders});
+      expect(r.statusCode).toBe(200);
+      return r.json().circuits as Array<{id:string;failures:number}>;
+    };
+    expect((await send('one')).statusCode).toBe(502);
+    expect(await circuits()).toMatchObject([{id:resendId,failures:1}]);
+    expect((await app.inject({method:'DELETE',
+      url:'/v1/admin/projects/'+id+'/providers/'+resendId,headers:adminHeaders})).statusCode).toBe(204);
+    expect(await circuits()).toEqual([]);
+    const brevoId=(await addProvider(app,id,'brevo',1,'brevo-token-123456')).json().id as string;
+    expect((await send('two')).statusCode).toBe(502);
+    expect(await circuits()).toMatchObject([{id:brevoId,failures:1}]);
+    expect((await app.inject({method:'DELETE',url:'/v1/admin/projects/'+id,headers:adminHeaders})).statusCode).toBe(204);
+    expect(await circuits()).toEqual([]);
+    expect((await send('three')).statusCode).toBe(401);
+  });
   it('uses Brevo after a definitive Resend 429',async()=>{
     const calls:string[]=[];
     const {app}=setup((kind)=>({id:kind,send:async()=>{

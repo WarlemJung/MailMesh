@@ -77,8 +77,14 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   });
   app.delete<{Params:{projectId:string}}>('/v1/admin/projects/:projectId',{
     schema:{params:paramsProject},onRequest:onlyAdmin,
-  },async(req,reply)=>store.deactivateProject(req.params.projectId)
-    ? reply.code(204).send() : reply.code(404).send({error:'not_found'}));
+  },async(req,reply)=>{
+    // Drop circuit state only after the project was actually deactivated.
+    const providers=store.providers(req.params.projectId);
+    if (!store.deactivateProject(req.params.projectId))
+      return reply.code(404).send({error:'not_found'});
+    for (const provider of providers) breaker.forget(String(provider.id));
+    return reply.code(204).send();
+  });
   app.get('/v1/admin/circuits', {onRequest:onlyAdmin}, async () => ({circuits:breaker.snapshot()}));
   app.post<{Params:{projectId:string};Body:{name:string}}>('/v1/admin/projects/:projectId/keys', {
     schema: {params:paramsProject,body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
@@ -118,8 +124,12 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   });
   app.delete<{Params:{projectId:string;id:string}}>('/v1/admin/projects/:projectId/providers/:id', {
     schema:{params:paramsEntity},onRequest:onlyAdmin,
-  }, async (req,reply) => store.disableProvider(req.params.projectId,req.params.id)
-    ? reply.code(204).send() : reply.code(404).send({error:'not_found'}));
+  },async(req,reply)=>{
+    if (!store.disableProvider(req.params.projectId,req.params.id))
+      return reply.code(404).send({error:'not_found'});
+    breaker.forget(req.params.id);
+    return reply.code(204).send();
+  });
   const inspectionSchema=object({idempotencyKey:{"type":"string","pattern":"^[a-zA-Z0-9._/-]{1,128}$"}},['idempotencyKey']);
   const reconciliationSchema=object({
     idempotencyKey:{"type":"string","pattern":"^[a-zA-Z0-9._/-]{1,128}$"},

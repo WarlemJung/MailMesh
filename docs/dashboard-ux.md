@@ -60,3 +60,7 @@ O bloqueio limpa o token administrativo da memória da aplicação, credenciais 
 ## Reteste de acessibilidade e mobile (homologação P2)
 
 Os botões primários adotam azul escuro compatível com contraste WCAG AA, com altura mínima de 44 px, inclusive controles de expansão. O editor de prioridade empilha ações em telas pequenas, o badge administrativo é oculto em até 480 px e o cabeçalho mantém espaço para 'Bloquear'. O menu de etapas ganha uma pista de rolagem horizontal no celular. Controles dinâmicos `aria-controls` referenciam agora o formulário inteiro. Textos restantes foram traduzidos e singular/plural dos contadores é dinâmico. O favicon é servido por data URI SVG compatível com a CSP existente. A auditoria visual final em 360/390/768/1366/1920 px permanece necessária.
+
+## Reteste corretivo DEF-11 (2026-12-19)
+
+O editor de prioridade abaixo de 601 px tinha `flex-direction:column` com `flex-wrap:wrap` e `flex-basis:100%` herdados; isso criava uma segunda coluna horizontal, mesmo com formulário em grid. Agora, no breakpoint mobile, o registro usa `flex-wrap:nowrap`, o editor usa `flex-basis:auto`, e campos e botões têm `min-width:0`. Adicionou-se um teste estático da regra responsiva ao CI para impedir a reintrodução dessas declarações. **Validação visual real ainda necessária:** abrir o editor em 360×800, 390×844, 600×800, 601×800 e 768×1024 e verificar `document.documentElement.scrollWidth <= window.innerWidth`, alinhamento do formulário ao card e altura natural de campos.
