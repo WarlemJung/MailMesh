@@ -14,13 +14,14 @@ const sender = { from: 'sender@example.org', to: ['recipient@example.org'], subj
 const adminHeaders = { authorization: 'Bearer ' + ADMIN };
 const dirs: string[]=[];
 const apps: ReturnType<typeof buildApp>[]=[];
-function setup(factory: (kind:'resend'|'brevo', token:string) => EmailProviderAdapter) {
+function setup(factory: (kind:'resend'|'brevo', token:string) => EmailProviderAdapter, limits:{perMinute?:number;daily?:number}={}) {
   const dir=mkdtempSync(join(tmpdir(),'mailmesh-managed-'));dirs.push(dir);
   const app=buildApp();
   attachManagedRoutes(app,{
     adminKey:ADMIN, masterKey:randomBytes(32).toString('base64url'),
     controlDb:join(dir,'control.sqlite'), ledgerDb:join(dir,'ledger.sqlite'),
     adapterFactory:factory,
+    ...limits,
   });
   apps.push(app);
   return { app, dir };
@@ -142,6 +143,21 @@ describe('managed control plane',()=>{
     const history=await app.inject({url:`/v1/admin/projects/${id}/deliveries/reconciliations`,headers:adminHeaders});
     expect(history.json().reconciliations).toHaveLength(1);
     expect(history.json().reconciliations[0].decision).toBe('accepted');
+  });
+  it('enforces dispatch budgets independently for each project',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'accepted'})}),{perMinute:1});
+    const first=await project(app,'A'),second=await project(app,'B');
+    const a=await issueKey(app,first),b=await issueKey(app,second);
+    await addProvider(app,first,'resend',0,'token-alpha-key');
+    await addProvider(app,second,'resend',0,'token-bravo-key');
+    const send=(token:string,key:string)=>app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+token},payload:{...sender,idempotencyKey:key}});
+    expect((await send(a.token,'alpha')).statusCode).toBe(202);
+    expect((await send(b.token,'alpha')).statusCode).toBe(202);
+    const blocked=await send(a.token,'beta');
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json().error).toBe('rate_limit');
+    expect((await send(a.token,'alpha')).statusCode).toBe(202);
   });
 });
 describe('Brevo adapter',()=>{
