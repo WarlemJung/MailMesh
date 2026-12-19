@@ -49,6 +49,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const onlyAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!bearer(req.headers.authorization, options.adminKey)) return reply.code(401).send({error:'unauthorized'});
   };
+  const scopedKey=(projectId:string,key:string)=>createHash('sha256').update(projectId).update('\0').update(key).digest('hex');
   app.post<{Body:{name:string}}>('/v1/admin/projects', {
     schema: {body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
   }, async (req, reply) => reply.code(201).send(store.addProject(req.body.name)));
@@ -85,6 +86,37 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     schema:{params:paramsEntity},onRequest:onlyAdmin,
   }, async (req,reply) => store.disableProvider(req.params.projectId,req.params.id)
     ? reply.code(204).send() : reply.code(404).send({error:'not_found'}));
+  const inspectionSchema=object({idempotencyKey:{"type":"string","pattern":"^[a-zA-Z0-9._/-]{1,128}$"}},['idempotencyKey']);
+  const reconciliationSchema=object({
+    idempotencyKey:{"type":"string","pattern":"^[a-zA-Z0-9._/-]{1,128}$"},
+    decision:{type:'string',enum:['accepted','not_accepted']},
+    providerMessageId:{type:'string',minLength:1,maxLength:512},
+    confirmation:{type:'string',const:'I_HAVE_CHECKED_PROVIDER_RECORDS'},
+  },['idempotencyKey','decision','confirmation']);
+  app.post<{Params:{projectId:string};Body:{idempotencyKey:string}}>('/v1/admin/projects/:projectId/deliveries/inspect',{
+    schema:{params:paramsProject,body:inspectionSchema},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    try {
+      const status=ledger.inspect(scopedKey(req.params.projectId,req.body.idempotencyKey));
+      return status?reply.send(status):reply.code(404).send({error:'not_found'});
+    } catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.post<{Params:{projectId:string};Body:{idempotencyKey:string;decision:'accepted'|'not_accepted';providerMessageId?:string;confirmation:string}}>('/v1/admin/projects/:projectId/deliveries/reconcile',{
+    schema:{params:paramsProject,body:reconciliationSchema},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    const {decision,providerMessageId,idempotencyKey}=req.body;
+    if(decision==='accepted'&&!providerMessageId) return reply.code(400).send({error:'provider_message_id_required'});
+    try {
+      const changed=ledger.reconcilePending(req.params.projectId,scopedKey(req.params.projectId,idempotencyKey),decision,providerMessageId);
+      return changed?reply.send({reconciled:true,decision}):reply.code(409).send({error:'not_pending'});
+    } catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/deliveries/reconciliations',{
+    schema:{params:paramsProject},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    try {return {reconciliations:ledger.reconciliations(req.params.projectId)};}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
   app.post<{Body:EmailMessage}>('/v1/emails', {schema:{body:emailSchema}},async (req,reply)=>{
     const header=req.headers.authorization;
     if (!header?.startsWith('Bearer ')) return reply.code(401).send({error:'unauthorized'});
@@ -96,7 +128,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     if (!providers.length) return reply.code(503).send({error:'no_provider'});
     providers = providers.filter(p => breaker.isAvailable(p.id));
     if (!providers.length) return reply.code(503).send({error:'all_provider_circuits_open'});
-    const key = createHash('sha256').update(project.id).update('\0').update(req.body.idempotencyKey).digest('hex');
+    const key = scopedKey(project.id, req.body.idempotencyKey);
     let claim;
     try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }

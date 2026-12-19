@@ -115,6 +115,34 @@ describe('managed control plane',()=>{
     expect((await send()).json().error).toBe('idempotency_pending');
     expect(calls).toEqual(['resend']);
   });
+  it('manually reconciles a timed-out send with an audit trail and no duplicate', async () => {
+    let attempts=0;
+    const {app}=setup(()=>({id:'stub',send:async()=>{
+      attempts++;
+      throw new DOMException('Timed out','TimeoutError');
+    }}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-provider-token');
+    const send=()=>app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+key.token},payload:sender});
+    expect((await send()).statusCode).toBe(504);
+    const inspect=await app.inject({method:'POST',
+      url:`/v1/admin/projects/${id}/deliveries/inspect`,headers:adminHeaders,
+      payload:{idempotencyKey:sender.idempotencyKey}});
+    expect(inspect.json().status).toBe('pending');
+    const reconcile=await app.inject({method:'POST',
+      url:`/v1/admin/projects/${id}/deliveries/reconcile`,headers:adminHeaders,
+      payload:{idempotencyKey:sender.idempotencyKey,decision:'accepted',
+        providerMessageId:'confirmed-provider-id',confirmation:'I_HAVE_CHECKED_PROVIDER_RECORDS'}});
+    expect(reconcile.statusCode).toBe(200);
+    const replay=await send();
+    expect(replay.statusCode).toBe(202);
+    expect(replay.json().providerMessageId).toBe('confirmed-provider-id');
+    expect(attempts).toBe(1);
+    const history=await app.inject({url:`/v1/admin/projects/${id}/deliveries/reconciliations`,headers:adminHeaders});
+    expect(history.json().reconciliations).toHaveLength(1);
+    expect(history.json().reconciliations[0].decision).toBe('accepted');
+  });
 });
 describe('Brevo adapter',()=>{
   it('sends mapped payload without exposing credential in body',async()=>{

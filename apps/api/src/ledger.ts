@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { EmailMessage } from '@mailmesh/core';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -19,6 +19,12 @@ export function openLedger(path: string) {
       provider_id TEXT,
       created_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
+    CREATE TABLE IF NOT EXISTS reconciliation_audit (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL, key_hash TEXT NOT NULL,
+      decision TEXT NOT NULL CHECK(decision IN ('accepted','not_accepted')),
+      provider_id TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX IF NOT EXISTS ix_reconciliation_project ON reconciliation_audit(project_id, created_at);
   `);
   const insert = db.prepare('INSERT OR IGNORE INTO deliveries(key, fingerprint) VALUES (?, ?)');
   const read = db.prepare('SELECT fingerprint, provider_id FROM deliveries WHERE key = ?');
@@ -29,6 +35,31 @@ export function openLedger(path: string) {
   const update = db.prepare('UPDATE usage SET minute=?, attempts=?, day=?, recipients=? WHERE id=1');
 
   return {
+    inspect(key: string) {
+      const row=db.prepare('SELECT provider_id,created_at FROM deliveries WHERE key=?').get(hash(key));
+      if(!row) return null;
+      return {status:typeof row.provider_id==='string'?'accepted':'pending',
+        providerMessageId:typeof row.provider_id==='string'?row.provider_id:null,
+        createdAt:Number(row.created_at)};
+    },
+    reconciliations(projectId: string) {
+      return db.prepare('SELECT id,decision,provider_id,created_at,key_hash FROM reconciliation_audit WHERE project_id=? ORDER BY created_at DESC LIMIT 100').all(projectId);
+    },
+    reconcilePending(projectId:string,key:string,decision:'accepted'|'not_accepted',providerId?:string) {
+      if(decision==='accepted'&&!providerId) throw new Error('Provider id required');
+      const keyHash=hash(key);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row=read.get(keyHash);
+        if(!row || row.provider_id!==null) {db.exec('ROLLBACK');return false;}
+        if(decision==='accepted') finish.run(providerId!,keyHash);
+        else release.run(keyHash);
+        db.prepare('INSERT INTO reconciliation_audit(id,project_id,key_hash,decision,provider_id) VALUES(?,?,?,?,?)')
+          .run(randomUUID(),projectId,keyHash,decision,providerId??null);
+        db.exec('COMMIT');
+        return true;
+      } catch(e) {db.exec('ROLLBACK');throw e;}
+    },
     ready() {
       try {
         return Boolean(usage.get());

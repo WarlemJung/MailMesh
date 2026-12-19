@@ -75,3 +75,15 @@ All recipient limits and per-minute limits are currently **global to the local S
 - `DELETE /v1/admin/projects/:projectId/providers/:id`: disable provider
 
 Admin routes require the global admin bearer secret. Never log or publish it.
+
+## Manual reconciliation (administrator only)
+
+When an upstream response is ambiguous, the idempotency reservation stays pending. Investigate the provider logs **before** changing state.
+
+- `POST /v1/admin/projects/:projectId/deliveries/inspect` with body `{"idempotencyKey":"invoice-42"}`
+- `POST /v1/admin/projects/:projectId/deliveries/reconcile` with body
+  `{"idempotencyKey":"invoice-42","decision":"accepted","providerMessageId":"PROVIDER_ID","confirmation":"I_HAVE_CHECKED_PROVIDER_RECORDS"}` to mark known accepted.
+- Use `"decision":"not_accepted"` **only if you verified the provider did not accept the message**. This clears the reservation and permits one new send.
+- `GET /v1/admin/projects/:projectId/deliveries/reconciliations` lists the 100 most recent audit entries for the project.
+
+Reconciliation is allowed only for pending records and writes an audit trail. An incorrect manual declaration of non-acceptance can cause duplicate mail. Backup the local SQLite files and monitor their size.
