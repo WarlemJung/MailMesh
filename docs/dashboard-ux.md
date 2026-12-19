@@ -31,3 +31,12 @@ Os painéis são mutuamente exclusivos para reduzir a sobrecarga visual. A naveg
 - Verificar rede, CSP, teclado e console do navegador após o build.
 
 A verificação de TypeScript, dependências e Docker é feita no CI; a homologação visual com Chrome e o teste com provedor real permanecem verificações separadas.
+
+
+## Tentativas de envio após resultado incerto
+
+O formulário preserva em memória a mesma chave de idempotência quando projeto, token e mensagem não mudam. Isso evita que um clique repetido após timeout gere outra operação e potencial envio duplicado. Quando o provedor confirma aceitação (HTTP 202), uma nova ação deliberada recebe outra chave.
+
+O estado é apagado ao trocar de projeto ou bloquear o painel. A comparação utiliza um SHA-256 local, sem guardar uma cópia duradoura do token em plaintext. Um teste automatizado cobre replay, mudança de credencial e limpeza de estado.
+
+Um resultado incerto continua exigindo inspeção ou reconciliação no backend; nunca presume entrega. O botão de envio fica indisponível enquanto a requisição está em andamento, e os avisos temporários não ocupam espaço permanente.

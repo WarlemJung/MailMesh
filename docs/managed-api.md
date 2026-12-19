@@ -63,7 +63,7 @@ Response `202` means *accepted by the provider*, **not delivered**. Reusing the 
 
 Only definite provider rejections `401/403/429` trigger a next-provider attempt. On timeouts, `409`, `5xx`, crashes or network uncertainty, the idempotency record stays pending and **automatic fallback is prohibited** to avoid duplicate delivery. Pending states need manual reconciliation against provider records. Structured provider-rejection logs contain provider kind, provider ID and upstream HTTP status, but never the API token or provider response body.
 
-Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. The legacy /emails route retains its own global budget. No queue, webhooks, SDK, GUI, distributed cluster or guaranteed delivery is implemented yet. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
+Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. The legacy /emails route retains its own global budget. No queue, webhooks, distributed cluster or guaranteed delivery is implemented yet. There is an internal TypeScript client and a local administration dashboard, but no stable published npm SDK or public multi-tenant control plane. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
 
 ## Admin endpoints
 
