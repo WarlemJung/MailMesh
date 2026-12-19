@@ -145,8 +145,9 @@ describe('managed control plane',()=>{
     const resendId=(await addProvider(app,a,'resend',0,'private-resend-secret')).json().id as string;
     const brevoId=(await addProvider(app,a,'brevo',0,'private-brevo-secret')).json().id as string;
     const path=(projectId:string,id:string)=>'/v1/admin/projects/'+projectId+'/providers/'+id;
-    const update=(projectId:string,id:string,body:unknown)=>app.inject({
-      method:'PATCH',url:path(projectId,id),headers:adminHeaders,payload:body,
+    const update=(projectId:string,id:string,body:Record<string,unknown>)=>app.inject({
+      method:'PATCH',url:path(projectId,id),
+      headers:{...adminHeaders,'content-type':'application/json'},payload:JSON.stringify(body),
     });
     expect((await app.inject({method:'PATCH',url:path(a,resendId),payload:{priority:2}})).statusCode).toBe(401);
     for(const priority of [-1,1.5,10001,'invalid'])
