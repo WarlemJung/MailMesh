@@ -3,7 +3,8 @@ import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { openControl, type ProviderKind } from '../control/store.js';
 import { openLedger } from '../storage/ledger.js';
-import { resend, ProviderError } from '@mailmesh/adapter-resend';
+import { resend } from '@mailmesh/adapter-resend';
+import { ProviderError } from '@mailmesh/core';
 import { brevo } from '@mailmesh/adapter-brevo';
 import { CircuitBreaker } from '../resilience/circuit.js';
 

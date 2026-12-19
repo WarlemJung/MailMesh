@@ -2,7 +2,7 @@ import { openLedger } from '../storage/ledger.js';
 import Fastify from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
-import { ProviderError } from '@mailmesh/adapter-resend';
+import { ProviderError } from '@mailmesh/core';
 
 const email = { type: 'string', format: 'email', maxLength: 254 };
 const schema = {
