@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { EmailMessage } from '@mailmesh/core';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const fingerprint = ({ from, to, subject, text }: EmailMessage) => hash(JSON.stringify([from, to, subject, text]));
 
 export function openLedger(path: string) {
   const db = new DatabaseSync(path);
@@ -50,6 +51,18 @@ export function openLedger(path: string) {
         providerMessageId:typeof row.provider_id==='string'?row.provider_id:null,
         createdAt:Number(row.created_at)};
     },
+    /**
+     * Read-only idempotency lookup. Never reserves, sends or consumes quota.
+     * Call before checking provider availability so accepted replays work offline.
+     */
+    lookup(message: EmailMessage) {
+      const row = read.get(hash(message.idempotencyKey));
+      if (!row) return { state: 'missing' } as const;
+      if (row.fingerprint !== fingerprint(message)) return { state: 'conflict' } as const;
+      return typeof row.provider_id === 'string'
+        ? { state: 'accepted', id: row.provider_id } as const
+        : { state: 'pending' } as const;
+    },
     reconciliations(projectId: string) {
       return db.prepare('SELECT id,decision,provider_id,created_at,key_hash FROM reconciliation_audit WHERE project_id=? ORDER BY created_at DESC LIMIT 100').all(projectId);
     },
@@ -89,9 +102,9 @@ export function openLedger(path: string) {
 
       function reserve() {
         const key = hash(idempotencyKey);
-        const fingerprint = hash(JSON.stringify([from, to, subject, text]));
+        const messageFingerprint = fingerprint({idempotencyKey, from, to, subject, text});
         // Commit before network I/O. A crash must never silently authorize another send.
-        if (insert.run(key, fingerprint).changes === 1) {
+        if (insert.run(key, messageFingerprint).changes === 1) {
           const now = Math.floor(Date.now() / 1000);
           const minute = Math.floor(now / 60);
           const day = Math.floor(now / 86400);
@@ -118,7 +131,7 @@ export function openLedger(path: string) {
           } as const;
         }
         const row = read.get(key);
-        if (row && row.fingerprint !== fingerprint) return { state: 'conflict' } as const;
+        if (row && row.fingerprint !== messageFingerprint) return { state: 'conflict' } as const;
         if (typeof row?.provider_id === 'string') {
           return { state: 'accepted', id: row.provider_id } as const;
         }
