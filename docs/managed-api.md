@@ -16,6 +16,8 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 - `MAILMESH_CONTROL_DB`: absolute path to persistent control SQLite database.
 - `MAILMESH_DB`: absolute path to persistent delivery/idempotency SQLite database.
 
+Legacy `RESEND_API_KEY` applies to `POST /emails` only (with `MAILMESH_API_KEY`). No `BREVO_API_KEY` environment variable is currently consumed. The managed API always uses encrypted credentials registered under the project via the dashboard or admin API.
+
 Export the variables in your shell or your secret manager, then start with `pnpm --filter @mailmesh/api dev`.
 The example `.env.example` is **not** loaded automatically.
 
@@ -48,7 +50,7 @@ curl -X POST http://127.0.0.1:3000/v1/admin/projects/PROJECT_ID/providers \
   -d '{"kind":"resend","priority":0,"token":"YOUR_RESEND_API_KEY"}'
 ```
 
-Repeat with `kind:"brevo"`, `priority:1`. Provider credentials use AES-256-GCM at rest. Lower `priority` values are attempted first. **There is no automatic provider discovery.**
+Repeat with `kind:"brevo"`, `priority:1`. Provider credentials use AES-256-GCM at rest. Lower `priority` values are attempted first. Equal priorities are allowed for compatibility but tie-break by provider UUID; avoid accidental ties. To change priority without rotating a credential, use `PATCH /v1/admin/projects/:projectId/providers/:id` with JSON `{"priority":1}`. Routing changes affect new sends only; accepted replays remain unchanged. **There is no automatic provider discovery.**
 
 ## Send a message
 
@@ -72,6 +74,7 @@ Managed API recipient and per-minute budgets are per-project and atomic within t
 - `GET/POST /v1/admin/projects/:projectId/keys`: list/issue keys
 - `DELETE /v1/admin/projects/:projectId/keys/:id`: revoke a key
 - `GET/POST /v1/admin/projects/:projectId/providers`: list/register provider credentials
+- `PATCH /v1/admin/projects/:projectId/providers/:id`: edit active provider priority (0–10000), with a project-scoped administrator key
 - `DELETE /v1/admin/projects/:projectId/providers/:id`: disable provider
 
 Admin routes require the global admin bearer secret. Never log or publish it.

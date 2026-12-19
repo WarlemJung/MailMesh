@@ -87,6 +87,13 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/providers', {
     schema:{params:paramsProject}, onRequest:onlyAdmin,
   }, async req=>({providers:store.providers(req.params.projectId)}));
+  app.patch<{Params:{projectId:string;id:string};Body:{priority:number}}>('/v1/admin/projects/:projectId/providers/:id', {
+    schema:{params:paramsEntity,body:object({priority:{type:'integer',minimum:0,maximum:10000}},['priority'])},
+    onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    const updated=store.updateProviderPriority(req.params.projectId,req.params.id,req.body.priority);
+    return updated ? reply.send(updated) : reply.code(404).send({error:'not_found'});
+  });
   app.delete<{Params:{projectId:string;id:string}}>('/v1/admin/projects/:projectId/providers/:id', {
     schema:{params:paramsEntity},onRequest:onlyAdmin,
   }, async (req,reply) => store.disableProvider(req.params.projectId,req.params.id)
