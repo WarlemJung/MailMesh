@@ -23,4 +23,6 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm audit --audit-level high
+      - run: pnpm dashboard:typecheck
+      - run: pnpm dashboard:build
       - run: docker build -t mailmesh:ci .

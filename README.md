@@ -14,7 +14,8 @@ Start: `corepack enable && pnpm install --frozen-lockfile && pnpm typecheck && p
 - [x] Resend adapter and durable local idempotency
 - [x] Brevo adapter and safe fallback after definitive rejection
 - [x] Per-project keys and encrypted provider credentials
-- [ ] Dashboard and self-service onboarding
+- [x] Mobile-first administrative console (Vite + TypeScript) at /dashboard
+- [ ] React component refactor and full self-service onboarding
 - [ ] Provider webhooks and delivery status
 - [ ] Distributed queue, PostgreSQL, durable job recovery
 - [ ] Public SDK and adapter plugin packages

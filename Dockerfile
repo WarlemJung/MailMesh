@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim
 WORKDIR /app
 RUN corepack enable && mkdir -p /data && chown node:node /data
 COPY . .
-RUN pnpm install --frozen-lockfile && pnpm typecheck && pnpm test
+RUN pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm dashboard:typecheck && pnpm dashboard:build
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
 EXPOSE 3000
 USER node
