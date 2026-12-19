@@ -1,5 +1,5 @@
 import { buildApp } from './http/app.js';
-import { resend } from './resend.js';
+import { resend } from '@mailmesh/adapter-resend';
 import { attachManagedRoutes } from './http/managed.js';
 import { registerDashboard } from './http/dashboard-routes.js';
 

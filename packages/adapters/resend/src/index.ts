@@ -1,10 +1,5 @@
 import type { EmailProviderAdapter } from '@mailmesh/core';
-
-export class ProviderError extends Error {
-  constructor(readonly status: number, readonly retryAfter: string | null = null) {
-    super('Email provider error');
-  }
-}
+import { ProviderError } from '@mailmesh/core';
 
 export function resend(token: string, request = fetch): EmailProviderAdapter {
   return {

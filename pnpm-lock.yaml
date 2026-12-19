@@ -20,6 +20,12 @@ importers:
 
   apps/api:
     dependencies:
+      '@mailmesh/adapter-brevo':
+        specifier: workspace:*
+        version: link:../../packages/adapters/brevo
+      '@mailmesh/adapter-resend':
+        specifier: workspace:*
+        version: link:../../packages/adapters/resend
       '@mailmesh/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -39,6 +45,40 @@ importers:
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(tsx@4.23.16))
+
+  packages/adapters/brevo:
+    dependencies:
+      '@mailmesh/core':
+        specifier: workspace:*
+        version: link:../../core
+    devDependencies:
+      '@types/node':
+        specifier: ^22
+        version: 22.20.8
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(tsx@4.23.16))
+
+
+  packages/adapters/resend:
+    dependencies:
+      '@mailmesh/core':
+        specifier: workspace:*
+        version: link:../../core
+    devDependencies:
+      '@types/node':
+        specifier: ^22
+        version: 22.20.8
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(tsx@4.23.16))
+
 
   packages/core:
     devDependencies:

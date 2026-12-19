@@ -1,5 +1,5 @@
 import type { EmailProviderAdapter } from '@mailmesh/core';
-import { ProviderError } from './resend.js';
+import { ProviderError } from '@mailmesh/core';
 
 /** Brevo transactional SMTP REST adapter. The caller handles retries and idempotency. */
 export function brevo(token: string, request: typeof fetch = fetch): EmailProviderAdapter {

@@ -29,3 +29,5 @@ export function selectProvider(providers: readonly ProviderStatus[]): ProviderSt
 
 export { MailMeshClient, MailMeshApiError } from './client.js';
 export type { MailMeshClientOptions, AcceptedMessage } from './client.js';
+
+export { ProviderError } from './provider-error.js';

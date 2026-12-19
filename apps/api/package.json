@@ -10,7 +10,9 @@
   },
   "dependencies": {
     "fastify": "^5.2.0",
-    "@mailmesh/core": "workspace:*"
+    "@mailmesh/core": "workspace:*",
+    "@mailmesh/adapter-resend": "workspace:*",
+    "@mailmesh/adapter-brevo": "workspace:*"
   },
   "devDependencies": {
     "tsx": "^4.19.2",
