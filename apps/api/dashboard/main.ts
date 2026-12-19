@@ -269,6 +269,17 @@ byId('logout').addEventListener('click', () => {
   testSend.clear();
   byId<HTMLInputElement>('provider-token').value = '';
   byId('welcome-intro').hidden = false;
+  for(const id of ['send-from','send-to','send-subject','send-text','rename-project-name',
+    'project-name','key-name','admin-key']) byId<HTMLInputElement>(id).value = '';
+  for(const id of ['providers-list','keys-list','archived-list']) byId(id).replaceChildren();
+  byId<HTMLSelectElement>('projects').replaceChildren();
+  byId('active-project-name').textContent = 'Escolha um projeto';
+  for(const id of ['projects-count','providers-count','keys-count','archived-count']) byId(id).textContent = '0';
+  byId('project-management').hidden = true;
+  byId('archived-projects').hidden = true;
+  byId('provider-tie-warning').hidden = true;
+  byId('provider-tie-warning').textContent = '';
+  byId('project-panels').hidden = true;
   showView('overview');
   notice('Painel bloqueado.');
 });
