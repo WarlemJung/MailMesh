@@ -78,7 +78,8 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   });
   app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/keys', {
     schema: {params:paramsProject}, onRequest:onlyAdmin,
-  }, async req => ({keys:store.keys(req.params.projectId)}));
+  }, async (req,reply) => store.projectExists(req.params.projectId)
+    ? reply.send({keys:store.keys(req.params.projectId)}) : reply.code(404).send({error:'not_found'}));
   app.delete<{Params:{projectId:string;id:string}}>('/v1/admin/projects/:projectId/keys/:id', {
     schema: {params:paramsEntity},onRequest:onlyAdmin,
   }, async (req,reply) => store.revokeKey(req.params.projectId,req.params.id)
@@ -96,7 +97,8 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   });
   app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/providers', {
     schema:{params:paramsProject}, onRequest:onlyAdmin,
-  }, async req=>({providers:store.providers(req.params.projectId)}));
+  }, async (req,reply)=>store.projectExists(req.params.projectId)
+    ? reply.send({providers:store.providers(req.params.projectId)}) : reply.code(404).send({error:'not_found'}));
   app.patch<{Params:{projectId:string;id:string};Body:{priority:number}}>('/v1/admin/projects/:projectId/providers/:id', {
     schema:{params:paramsEntity,body:object({priority:{type:'integer',minimum:0,maximum:10000}},['priority'])},
     onRequest:onlyAdmin,
@@ -118,6 +120,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   app.post<{Params:{projectId:string};Body:{idempotencyKey:string}}>('/v1/admin/projects/:projectId/deliveries/inspect',{
     schema:{params:paramsProject,body:inspectionSchema},onRequest:onlyAdmin,
   },async(req,reply)=>{
+    if(!store.projectExists(req.params.projectId)) return reply.code(404).send({error:'not_found'});
     try {
       const status=ledger.inspect(scopedKey(req.params.projectId,req.body.idempotencyKey));
       return status?reply.send(status):reply.code(404).send({error:'not_found'});
@@ -126,6 +129,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   app.post<{Params:{projectId:string};Body:{idempotencyKey:string;decision:'accepted'|'not_accepted';providerMessageId?:string;confirmation:string}}>('/v1/admin/projects/:projectId/deliveries/reconcile',{
     schema:{params:paramsProject,body:reconciliationSchema},onRequest:onlyAdmin,
   },async(req,reply)=>{
+    if(!store.projectExists(req.params.projectId)) return reply.code(404).send({error:'not_found'});
     const {decision,providerMessageId,idempotencyKey}=req.body;
     if(decision==='accepted'&&!providerMessageId) return reply.code(400).send({error:'provider_message_id_required'});
     try {
@@ -136,6 +140,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/deliveries/reconciliations',{
     schema:{params:paramsProject},onRequest:onlyAdmin,
   },async(req,reply)=>{
+    if(!store.projectExists(req.params.projectId)) return reply.code(404).send({error:'not_found'});
     try {return {reconciliations:ledger.reconciliations(req.params.projectId)};}
     catch {return reply.code(503).send({error:'storage_unavailable'});}
   });

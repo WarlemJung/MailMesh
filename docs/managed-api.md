@@ -96,3 +96,7 @@ Reconciliation is allowed only for pending records and writes an audit trail. An
 ## Projeto desativado (soft-deactivation)
 
 A desativação de projeto exige a chave administrativa e retorna 204. A API gerenciada deixa de autenticar todas as chaves desse projeto imediatamente (401), inclusive para replays; nenhum e-mail novo pode ser enviado. Os registros de provedores e chaves permanecem no banco para auditoria. `GET /v1/admin/projects` preserva o projeto desativado com `active: 0`; o dashboard o retira do seletor de projetos ativos. **Não existe reativação automática**: revise um processo de recuperação seguro antes de desativar projetos de produção. Um backup seguro dos dois bancos SQLite e da chave mestra continua obrigatório.
+
+### Consistência HTTP e proteção de navegadores
+
+Sub-rotas administrativas que recebem um UUID de projeto válido, mas inexistente, retornam `404 not_found` para chaves, provedores e reconciliação. Registros de projetos desativados continuam consultáveis via endpoints administrativos para auditoria. Respostas HTTP incluem `X-Content-Type-Options: nosniff` e `Referrer-Policy: no-referrer` sem substituir a CSP do dashboard.

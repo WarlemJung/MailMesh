@@ -51,6 +51,10 @@ export function openControl(path: string, masterKey: Buffer) {
     projects() {
       return db.prepare('SELECT id,name,active,created_at FROM projects ORDER BY created_at,id').all();
     },
+    projectExists(id: string): boolean {
+      // Inactive projects remain inspectable for audit; missing IDs must return 404.
+      return Boolean(db.prepare('SELECT 1 FROM projects WHERE id=?').get(id));
+    },
     renameProject(projectId: string, name: string) {
       const row=db.prepare('UPDATE projects SET name=? WHERE id=? AND active=1 RETURNING id,name,active')
         .get(name,projectId);

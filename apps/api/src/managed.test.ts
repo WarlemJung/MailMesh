@@ -224,6 +224,33 @@ describe('managed control plane',()=>{
     const key=await issueKey(app,id);
     expect(key.token.startsWith('mm_')).toBe(true);
   });
+  it('returns 404 on missing project IDs but preserves archived project audit read access',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'ok'})}));
+    const missing='00000000-0000-4000-8000-000000000000';
+    const base='/v1/admin/projects/'+missing;
+    for(const path of [base+'/keys',base+'/providers',base+'/deliveries/reconciliations']){
+      const response=await app.inject({url:path,headers:adminHeaders});
+      expect(response.statusCode).toBe(404);
+      expect(response.json().error).toBe('not_found');
+    }
+    const payload={idempotencyKey:'missing-key'};
+    expect((await app.inject({method:'POST',url:base+'/deliveries/inspect',headers:adminHeaders,payload})).statusCode).toBe(404);
+    expect((await app.inject({method:'POST',url:base+'/deliveries/reconcile',headers:adminHeaders,payload:{...payload,decision:'not_accepted',confirmation:'I_HAVE_CHECKED_PROVIDER_RECORDS'}})).statusCode).toBe(404);
+    const existing=await project(app);
+    const active='/v1/admin/projects/'+existing;
+    expect((await app.inject({method:'DELETE',url:active,headers:adminHeaders})).statusCode).toBe(204);
+    expect((await app.inject({url:active+'/keys',headers:adminHeaders})).statusCode).toBe(200);
+    expect((await app.inject({url:active+'/providers',headers:adminHeaders})).statusCode).toBe(200);
+  });
+  it('sets browser defense headers without weakening access controls',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'ok'})}));
+    for(const path of ['/health','/ready','/v1/admin/projects']){
+      const response=await app.inject({url:path});
+      expect(response.headers['x-content-type-options']).toBe('nosniff');
+      expect(response.headers['referrer-policy']).toBe('no-referrer');
+      if(path.startsWith('/v1/admin')) expect(response.statusCode).toBe(401);
+    }
+  });
   it('uses Brevo after a definitive Resend 429',async()=>{
     const calls:string[]=[];
     const {app}=setup((kind)=>({id:kind,send:async()=>{

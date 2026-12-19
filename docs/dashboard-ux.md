@@ -52,3 +52,7 @@ No painel **Visão geral**, o projeto ativo pode ser renomeado pelo endpoint adm
 ## Regressões corrigidas na homologação P0
 
 Trocar o projeto ativo agora sincroniza imediatamente o título, campo de renomeação e controles de projeto, evitando alteração no projeto errado. Nomes são normalizados com `trim()` e entradas apenas com whitespace são rejeitadas pelo schema no backend tanto na criação quanto na renomeação; o frontend valida antes de enviar.
+
+## Privacidade no bloqueio da sessão
+
+O bloqueio limpa o token administrativo da memória da aplicação, credenciais temporárias e valores de formulários, além de remover as listas de projetos, provedores e chaves do DOM oculto. Esses dados são recarregados apenas após novo acesso administrativo.

@@ -26,6 +26,10 @@ export function buildApp(key?: string, provider?: EmailProviderAdapter, dbPath =
     throw new Error('Delivery limits must be positive integers');
   }
   const app = Fastify({ logger: logging, logController: new Fastify.LogController({ disableRequestLogging: true }), requestIdHeader: false, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
+  app.addHook('onRequest', async (_request,reply) => {
+    reply.header('X-Content-Type-Options','nosniff');
+    reply.header('Referrer-Policy','no-referrer');
+  });
   const ledger = openLedger(dbPath);
   app.addHook('onClose', async () => ledger.close());
   const configured = Boolean(key && key !== 'replace-with-long-random-secret' && provider);
