@@ -71,6 +71,8 @@ Managed API recipient and per-minute budgets are per-project and atomic within t
 
 - `GET /v1/admin/projects`: list projects
 - `POST /v1/admin/projects`: create project
+- `PATCH /v1/admin/projects/:projectId` with `{"name":"New name"}`: rename an active project
+- `DELETE /v1/admin/projects/:projectId`: **soft-deactivate** an active project; immediately invalidates its project API keys, does not delete persisted credentials, audit or delivery data; no reactivation endpoint exists yet
 - `GET/POST /v1/admin/projects/:projectId/keys`: list/issue keys
 - `DELETE /v1/admin/projects/:projectId/keys/:id`: revoke a key
 - `GET/POST /v1/admin/projects/:projectId/providers`: list/register provider credentials
@@ -90,3 +92,7 @@ When an upstream response is ambiguous, the idempotency reservation stays pendin
 - `GET /v1/admin/projects/:projectId/deliveries/reconciliations` lists the 100 most recent audit entries for the project.
 
 Reconciliation is allowed only for pending records and writes an audit trail. An incorrect manual declaration of non-acceptance can cause duplicate mail. Backup the local SQLite files and monitor their size.
+
+## Projeto desativado (soft-deactivation)
+
+A desativação de projeto exige a chave administrativa e retorna 204. A API gerenciada deixa de autenticar todas as chaves desse projeto imediatamente (401), inclusive para replays; nenhum e-mail novo pode ser enviado. Os registros de provedores e chaves permanecem no banco para auditoria. `GET /v1/admin/projects` preserva o projeto desativado com `active: 0`; o dashboard o retira do seletor de projetos ativos. **Não existe reativação automática**: revise um processo de recuperação seguro antes de desativar projetos de produção. Um backup seguro dos dois bancos SQLite e da chave mestra continua obrigatório.

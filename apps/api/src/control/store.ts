@@ -51,6 +51,15 @@ export function openControl(path: string, masterKey: Buffer) {
     projects() {
       return db.prepare('SELECT id,name,active,created_at FROM projects ORDER BY created_at,id').all();
     },
+    renameProject(projectId: string, name: string) {
+      const row=db.prepare('UPDATE projects SET name=? WHERE id=? AND active=1 RETURNING id,name,active')
+        .get(name,projectId);
+      return row ? {id:str(row.id),name:str(row.name),active:Number(row.active)} : null;
+    },
+    deactivateProject(projectId: string) {
+      // Soft deactivation preserves audit/delivery history but immediately invalidates all project keys.
+      return db.prepare('UPDATE projects SET active=0 WHERE id=? AND active=1').run(projectId).changes===1;
+    },
     issueKey(projectId: string, name: string) {
       if (!exists(projectId)) return null;
       const id = randomUUID();
