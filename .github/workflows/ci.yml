@@ -26,3 +26,22 @@ jobs:
       - run: pnpm dashboard:typecheck
       - run: pnpm dashboard:build
       - run: docker build -t mailmesh:ci .
+
+      - name: Container runtime and graceful shutdown smoke
+        run: |
+          docker run -d --name mailmesh-runtime-smoke \
+            --tmpfs /data:uid=1000,gid=1000 \
+            -e HOST=0.0.0.0 -e MAILMESH_DB=/data/mailmesh.sqlite \
+            mailmesh:ci
+          trap 'docker rm -f mailmesh-runtime-smoke >/dev/null 2>&1 || true' EXIT
+          ready=0
+          for attempt in $(seq 1 25); do
+            if docker exec mailmesh-runtime-smoke node -e "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != 1 ]; then docker logs mailmesh-runtime-smoke; exit 1; fi
+          docker stop --time 15 mailmesh-runtime-smoke
+          test "$(docker inspect --format '{{.State.ExitCode}}' mailmesh-runtime-smoke)" = 0

@@ -7,8 +7,9 @@ const fingerprint = ({ from, to, subject, text }: EmailMessage) => hash(JSON.str
 
 export function openLedger(path: string) {
   const db = new DatabaseSync(path);
-  db.exec(`
-    PRAGMA busy_timeout=1000;
+  try { db.exec(`
+    PRAGMA journal_mode=WAL;
+    PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS usage (
       id INTEGER PRIMARY KEY, minute INTEGER, attempts INTEGER,
       day INTEGER, recipients INTEGER
@@ -31,7 +32,11 @@ export function openLedger(path: string) {
       provider_id TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
     CREATE INDEX IF NOT EXISTS ix_reconciliation_project ON reconciliation_audit(project_id, created_at);
-  `);
+  `); }
+  catch (error) {
+    try { db.close(); } catch { /* Preserve original initialization failure. */ }
+    throw error;
+  }
   const insert = db.prepare('INSERT OR IGNORE INTO deliveries(key, fingerprint) VALUES (?, ?)');
   const read = db.prepare('SELECT fingerprint, provider_id FROM deliveries WHERE key = ?');
   const finish = db.prepare('UPDATE deliveries SET provider_id = ? WHERE key = ?');

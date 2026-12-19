@@ -25,4 +25,17 @@ if (process.env.MAILMESH_ADMIN_KEY || process.env.MAILMESH_MASTER_KEY) {
 registerDashboard(app);
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST?.trim() || '127.0.0.1';
+let shuttingDown=false;
+const shutdown=(signal:'SIGTERM'|'SIGINT')=>{
+  if(shuttingDown) return;
+  shuttingDown=true;
+  app.log.info({signal},'shutdown initiated');
+  void app.close().catch(error=>{
+    app.log.error({err:error},'shutdown failed');
+    process.exitCode=1;
+  });
+};
+process.once('SIGTERM',()=>shutdown('SIGTERM'));
+process.once('SIGINT',()=>shutdown('SIGINT'));
 await app.listen({ port, host });
+

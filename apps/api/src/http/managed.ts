@@ -7,6 +7,7 @@ import { resend } from '@mailmesh/adapter-resend';
 import { ProviderError } from '@mailmesh/core';
 import { brevo } from '@mailmesh/adapter-brevo';
 import { CircuitBreaker } from '../resilience/circuit.js';
+import { AuthFailureLimiter } from '../resilience/auth-failures.js';
 
 const nameSchema = { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' };
 const uuidSchema = { type: 'string', format: 'uuid' };
@@ -45,14 +46,23 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const store = openControl(options.controlDb, masterKey);
   const ledger = openLedger(options.ledgerDb);
   const breaker = new CircuitBreaker();
+  const adminFailures = new AuthFailureLimiter();
+  const projectFailures = new AuthFailureLimiter();
   app.decorate('managedReadiness', () => {
     try { return ledger.ready() && Array.isArray(store.projects()); }
     catch { return false; }
   });
   app.addHook('onClose', async () => { store.close(); ledger.close(); });
   const factory = options.adapterFactory ?? ((kind: ProviderKind, token: string) => kind === 'resend' ? resend(token) : brevo(token));
+  const failedAuthentication=(req:FastifyRequest,reply:FastifyReply,limiter:AuthFailureLimiter)=>{
+    const retry=limiter.failure(req.ip);
+    return retry ? reply.header('Retry-After',retry).code(429).send({error:'auth_rate_limited'})
+      : reply.code(401).send({error:'unauthorized'});
+  };
   const onlyAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
-    if (!bearer(req.headers.authorization, options.adminKey)) return reply.code(401).send({error:'unauthorized'});
+    if (!bearer(req.headers.authorization, options.adminKey))
+      return failedAuthentication(req,reply,adminFailures);
+    adminFailures.success(req.ip);
   };
   const scopedKey=(projectId:string,key:string)=>createHash('sha256').update(projectId).update('\0').update(key).digest('hex');
   app.post<{Body:{name:string}}>('/v1/admin/projects', {
@@ -149,11 +159,12 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     schema:{body:emailSchema},
     onRequest: async (req, reply) => {
       const header=req.headers.authorization;
-      if (!header?.startsWith('Bearer ')) return reply.code(401).send({error:'unauthorized'});
+      if (!header?.startsWith('Bearer ')) return failedAuthentication(req,reply,projectFailures);
       let project;
       try { project=store.resolveKey(header.slice(7)); }
       catch { return reply.code(503).send({error:'storage_unavailable'}); }
-      if (!project) return reply.code(401).send({error:'unauthorized'});
+      if (!project) return failedAuthentication(req,reply,projectFailures);
+      projectFailures.success(req.ip);
       authenticatedProjects.set(req,project.id);
     },
   },async (req,reply)=>{
