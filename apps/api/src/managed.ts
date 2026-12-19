@@ -49,7 +49,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const onlyAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!bearer(req.headers.authorization, options.adminKey)) return reply.code(401).send({error:'unauthorized'});
   };
-  const scopedKey=(projectId:string,key:string)=>createHash('sha256').update(projectId).update('\\0').update(key).digest('hex');
+  const scopedKey=(projectId:string,key:string)=>createHash('sha256').update(projectId).update('\0').update(key).digest('hex');
   app.post<{Body:{name:string}}>('/v1/admin/projects', {
     schema: {body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
   }, async (req, reply) => reply.code(201).send(store.addProject(req.body.name)));
