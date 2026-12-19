@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 import type { EmailProviderAdapter } from '@mailmesh/core';
-import { buildApp } from './app.js';
-import { attachManagedRoutes } from './managed.js';
+import { buildApp } from './http/app.js';
+import { attachManagedRoutes } from './http/managed.js';
 import { ProviderError } from './resend.js';
 import { brevo } from './brevo.js';
 

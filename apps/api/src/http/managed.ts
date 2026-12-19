@@ -1,11 +1,11 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { openControl, type ProviderKind } from './control.js';
-import { openLedger } from './ledger.js';
-import { resend, ProviderError } from './resend.js';
-import { brevo } from './brevo.js';
-import { CircuitBreaker } from './circuit.js';
+import { openControl, type ProviderKind } from '../control/store.js';
+import { openLedger } from '../storage/ledger.js';
+import { resend, ProviderError } from '../resend.js';
+import { brevo } from '../brevo.js';
+import { CircuitBreaker } from '../resilience/circuit.js';
 
 const nameSchema = { type: 'string', minLength: 1, maxLength: 100 };
 const uuidSchema = { type: 'string', format: 'uuid' };

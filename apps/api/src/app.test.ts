@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, it, expect, vi, afterEach } from 'vitest';
-import { buildApp } from './app.js';
+import { buildApp } from './http/app.js';
 import { resend } from './resend.js';
 
 const payload = {
