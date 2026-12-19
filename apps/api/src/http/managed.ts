@@ -59,6 +59,16 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     schema: {body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
   }, async (req, reply) => reply.code(201).send(store.addProject(req.body.name)));
   app.get('/v1/admin/projects', {onRequest:onlyAdmin}, async () => ({projects:store.projects()}));
+  app.patch<{Params:{projectId:string};Body:{name:string}}>('/v1/admin/projects/:projectId',{
+    schema:{params:paramsProject,body:object({name:nameSchema},['name'])},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    const changed=store.renameProject(req.params.projectId,req.body.name);
+    return changed ? reply.send(changed) : reply.code(404).send({error:'not_found'});
+  });
+  app.delete<{Params:{projectId:string}}>('/v1/admin/projects/:projectId',{
+    schema:{params:paramsProject},onRequest:onlyAdmin,
+  },async(req,reply)=>store.deactivateProject(req.params.projectId)
+    ? reply.code(204).send() : reply.code(404).send({error:'not_found'}));
   app.get('/v1/admin/circuits', {onRequest:onlyAdmin}, async () => ({circuits:breaker.snapshot()}));
   app.post<{Params:{projectId:string};Body:{name:string}}>('/v1/admin/projects/:projectId/keys', {
     schema: {params:paramsProject,body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,

@@ -163,3 +163,33 @@ paths:
         '400': {description: Invalid priority}
         '401': {description: Unauthorized}
         '404': {description: Provider missing, disabled or owned by a different project}
+
+  /v1/admin/projects/{projectId}:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    patch:
+      operationId: renameProject
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 100}
+      responses:
+        '200': {description: Project renamed}
+        '400': {description: Invalid project name}
+        '401': {description: Unauthorized}
+        '404': {description: Project not active or not found}
+    delete:
+      operationId: deactivateProject
+      summary: Soft-deactivate project; revokes the ability to authenticate all its existing project API keys
+      security: [{admin: []}]
+      responses:
+        '204': {description: Project deactivated without removing data}
+        '401': {description: Unauthorized}
+        '404': {description: Project not active or not found}

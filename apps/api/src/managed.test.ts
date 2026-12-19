@@ -172,6 +172,41 @@ describe('managed control plane',()=>{
     expect((await app.inject({method:'DELETE',url:path(a,resendId),headers:adminHeaders})).statusCode).toBe(204);
     expect((await update(a,resendId,{priority:5})).statusCode).toBe(404);
   });
+  it('renames projects and soft-deactivates without exposing credentials or affecting other projects',async()=>{
+    const {app}=setup(kind=>({id:kind,send:async()=>({accepted:true,providerMessageId:'upstream-accepted'})}));
+    const first=await project(app,'Before');
+    const second=await project(app,'Other');
+    const firstKey=await issueKey(app,first);
+    const secondKey=await issueKey(app,second);
+    const provider=(await addProvider(app,first,'resend',0,'nonpublic-secret')).json() as {id:string};
+    await addProvider(app,second,'brevo',0,'other-secret');
+    const path='/v1/admin/projects/'+first;
+    const rename=(body:Record<string,unknown>)=>app.inject({
+      method:'PATCH',url:path,headers:{...adminHeaders,'content-type':'application/json'},
+      payload:JSON.stringify(body),
+    });
+    expect((await app.inject({method:'PATCH',url:path,payload:{name:'Unauthorized'}})).statusCode).toBe(401);
+    expect((await rename({name:''})).statusCode).toBe(400);
+    expect((await rename({name:'X',extra:'not-allowed'})).statusCode).toBe(400);
+    expect((await rename({name:'Renamed'})).json()).toMatchObject({id:first,name:'Renamed',active:1});
+    expect((await app.inject({method:'DELETE',url:path})).statusCode).toBe(401);
+    expect((await app.inject({method:'DELETE',url:path,headers:adminHeaders})).statusCode).toBe(204);
+    expect((await app.inject({method:'DELETE',url:path,headers:adminHeaders})).statusCode).toBe(404);
+    expect((await rename({name:'Cannot rename'})).statusCode).toBe(404);
+    const list=(await app.inject({url:'/v1/admin/projects',headers:adminHeaders})).json().projects as Array<{id:string;active:number;name:string}>;
+    expect(list.find(p=>p.id===first)).toMatchObject({active:0,name:'Renamed'});
+    expect(list.find(p=>p.id===second)?.active).toBe(1);
+    const send=(token:string,key:string)=>app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+token},payload:{...sender,idempotencyKey:key}});
+    expect((await send(firstKey.token,'old-project')).statusCode).toBe(401);
+    expect((await send(secondKey.token,'active-project')).statusCode).toBe(202);
+    const createKey=await app.inject({method:'POST',url:path+'/keys',headers:adminHeaders,payload:{name:'new'}});
+    expect(createKey.statusCode).toBe(404);
+    const createProvider=await addProvider(app,first,'brevo',1,'new-token');
+    expect(createProvider.statusCode).toBe(404);
+    const retained=(await app.inject({url:path+'/providers',headers:adminHeaders})).json().providers as Array<{id:string}>;
+    expect(retained.some(p=>p.id===provider.id)).toBe(true);
+  });
   it('uses Brevo after a definitive Resend 429',async()=>{
     const calls:string[]=[];
     const {app}=setup((kind)=>({id:kind,send:async()=>{
