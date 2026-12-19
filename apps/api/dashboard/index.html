@@ -1,64 +1,83 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0b1121" />
-  <title>MailMesh — Control Plane</title>
+  <title>MailMesh — Painel de controle</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <main class="shell">
     <header class="topbar">
-      <div class="brand"><div class="brand-logo" aria-hidden="true">✉</div><div><strong>MailMesh</strong><small>Self-hosted control plane</small></div></div>
-      <div class="topbar-actions"><span class="pill">Local administration</span><button id="logout" class="ghost" type="button" hidden>Lock console</button></div>
+      <div class="brand"><div class="brand-logo" aria-hidden="true">✉</div><div><strong>MailMesh</strong><small>Painel self-hosted</small></div></div>
+      <div class="topbar-actions"><span class="pill">Administração local</span><button id="logout" class="ghost" type="button" hidden>Bloquear</button></div>
     </header>
-    <section class="intro"><p class="eyebrow">OPEN-SOURCE EMAIL ORCHESTRATION</p><h1>One API. Multiple providers.</h1><p>Manage projects, credentials and delivery routes from your own infrastructure.</p></section>
+    <section id="welcome-intro" class="intro"><p class="eyebrow">CONTROLE LOCAL · ENVIO DE E-MAIL</p><h1>Uma API. Vários provedores.</h1><p>Gerencie projetos, credenciais e envios a partir da sua própria infraestrutura.</p></section>
     <section id="gate" class="card login-card">
-      <h2>Unlock your console</h2><p class="muted">Enter the <code>MAILMESH_ADMIN_KEY</code> configured on your server. This secret stays in this tab’s memory, not browser storage.</p>
-      <form id="login-form"><label for="admin-key">Administrator key</label><input id="admin-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your secret" required /><button type="submit">Connect securely</button></form>
+      <h2>Acessar painel</h2><p class="muted">Informe a <code>MAILMESH_ADMIN_KEY</code> do servidor. O segredo fica apenas na memória desta aba, sem armazenamento no navegador.</p>
+      <form id="login-form"><label for="admin-key">Chave administrativa</label><input id="admin-key" type="password" autocomplete="off" spellcheck="false" placeholder="Cole sua chave administrativa" required /><button type="submit">Desbloquear painel</button></form>
     </section>
     <div id="app" hidden>
-      <div class="summary"><div class="summary-item"><strong id="projects-count">0</strong><span>Projects</span></div><div class="summary-item"><strong id="providers-count">0</strong><span>Providers in project</span></div><div class="summary-item"><strong id="keys-count">0</strong><span>API keys in project</span></div></div>
-      <section class="card">
-        <div class="section-heading"><div><h2>Projects</h2><p class="muted">Credentials and limits are separated by project.</p></div></div>
+      <div class="workspace-heading">
+        <div><p class="eyebrow">WORKSPACE</p><h2 id="active-project-name">Escolha um projeto</h2><p class="muted">Configure uma etapa por vez. Cada projeto tem suas próprias credenciais.</p></div>
+        <div class="project-switch"><label for="projects">Projeto ativo</label><select id="projects" aria-label="Selecionar projeto" disabled></select></div>
+      </div>
+      <nav class="workspace-nav" aria-label="Etapas de configuração">
+        <button type="button" class="nav-step active" data-view-target="overview" aria-pressed="true" aria-controls="view-overview">Visão geral</button>
+        <button type="button" class="nav-step" data-view-target="providers" aria-pressed="false" aria-controls="view-providers" disabled>1 · Provedores</button>
+        <button type="button" class="nav-step" data-view-target="keys" aria-pressed="false" aria-controls="view-keys" disabled>2 · Chaves API</button>
+        <button type="button" class="nav-step" data-view-target="send" aria-pressed="false" aria-controls="view-send" disabled>3 · Testar envio</button>
+      </nav>
+      <section id="view-overview" data-view="overview" class="view">
+        <div class="view-title"><div><p class="eyebrow">VISÃO GERAL</p><h2>Comece por um projeto</h2><p>Adicione um provedor, gere uma chave exclusiva e depois teste uma mensagem.</p></div></div>
+        <div class="summary"><div class="summary-item"><strong id="projects-count">0</strong><span>Projects</span></div><div class="summary-item"><strong id="providers-count">0</strong><span>Providers in project</span></div><div class="summary-item"><strong id="keys-count">0</strong><span>API keys in project</span></div></div>
+      <section class="card project-card">
+        <div class="section-heading"><div><h2>Projetos</h2><p class="muted">Crie um projeto para cada aplicação. Depois siga as etapas no topo.</p></div></div>
         <div class="columns">
-          <div><label for="projects">Active project</label><select id="projects" aria-label="Select project"></select></div>
-          <form id="new-project"><label for="project-name">Create project</label><div class="inline-form"><input id="project-name" placeholder="e.g. My app" maxlength="100" required /><button type="submit">Create</button></div></form>
+          
+          <form id="new-project"><label for="project-name">Criar projeto</label><div class="inline-form"><input id="project-name" placeholder="Ex.: Minha loja" maxlength="100" required /><button type="submit">Criar e configurar</button></div></form>
         </div>
       </section>
+      <div class="guide-steps" aria-label="Etapas recomendadas">
+        <p><strong>01</strong> Cadastre Resend ou Brevo</p>
+        <p><strong>02</strong> Gere a chave da aplicação</p>
+        <p><strong>03</strong> Confirme um envio de teste</p>
+      </div>
+      <p id="empty-project" class="empty-helper" hidden>Nenhum projeto cadastrado. Crie o primeiro acima para liberar Provedores, Chaves API e Testar envio.</p>
+      </section>
       <div id="project-panels" class="panels">
-        <section class="card">
-          <div class="section-heading"><div><h2>Providers</h2><p class="muted">Lower priority numbers are attempted first. Only definite rejections can trigger fallback.</p></div></div>
-          <div id="providers-list" class="records"></div>
-          <form id="new-provider" class="form-grid">
-            <div><label for="provider-type">Provider</label><select id="provider-type"><option value="resend">Resend</option><option value="brevo">Brevo</option></select></div>
-            <div><label for="provider-priority">Priority</label><input type="number" id="provider-priority" min="0" max="10000" value="0" required /></div>
-            <div class="span-two"><label for="provider-token">Provider API token</label><input type="password" id="provider-token" autocomplete="off" spellcheck="false" placeholder="The token is encrypted at rest" required /></div>
-            <button type="submit">Add provider</button>
-          </form>
+        <section id="view-providers" data-view="providers" class="card view" hidden>
+          <div class="section-heading"><div><h2>Provedores</h2><p class="muted">Prioridade menor significa primeira tentativa. Fallback só ocorre após rejeição definitiva.</p></div></div>
+          <div id="providers-list" class="records" role="list"></div>
+          <details id="provider-setup" class="disclosure"><summary>Adicionar provedor</summary><p class="muted">A credencial será criptografada no servidor.</p><form id="new-provider" class="form-grid">
+            <div><label for="provider-type">Serviço</label><select id="provider-type"><option value="resend">Resend</option><option value="brevo">Brevo</option></select></div>
+            <div><label for="provider-priority">Prioridade</label><input type="number" id="provider-priority" min="0" max="10000" value="0" required /></div>
+            <div class="span-two"><label for="provider-token">Token do provedor</label><input type="password" id="provider-token" autocomplete="off" spellcheck="false" placeholder="Cole sua credencial do provedor" required /></div>
+            <button type="submit">Salvar provedor</button>
+          </form></details>
         </section>
-        <section class="card">
-          <div class="section-heading"><div><h2>Project keys</h2><p class="muted">Copy a generated key immediately; it is shown only once.</p></div></div>
-          <div id="keys-list" class="records"></div>
-          <form id="new-key" class="inline-form"><div><label for="key-name">Key name</label><input id="key-name" placeholder="e.g. Backend production" maxlength="100" required /></div><button type="submit">Generate key</button></form>
-          <div id="secret-result" class="secret-result" hidden><p>New API key — copy now</p><code id="generated-key"></code><button id="copy-key" type="button" class="ghost">Copy key</button></div>
+        <section id="view-keys" data-view="keys" class="card view" hidden>
+          <div class="section-heading"><div><h2>Chaves API do projeto</h2><p class="muted">Copie a chave ao gerar: o segredo é exibido apenas uma vez.</p></div></div>
+          <div id="keys-list" class="records" role="list"></div>
+          <details id="key-setup" class="disclosure"><summary>Gerar nova chave</summary><form id="new-key" class="inline-form"><div><label for="key-name">Nome da chave</label><input id="key-name" placeholder="Ex.: API produção" maxlength="100" required /></div><button type="submit">Gerar chave</button></form></details>
+          <div id="secret-result" class="secret-result" hidden><p>Nova chave — copie agora</p><code id="generated-key"></code><button id="copy-key" type="button" class="ghost">Copiar chave</button></div>
         </section>
       </div>
-      <section class="card send-card">
-        <div class="section-heading"><div><h2>Test a delivery</h2><p class="muted">Real e-mail may be sent. Use a verified sender and an intended recipient.</p></div></div>
+      <section id="view-send" data-view="send" class="card send-card view" hidden>
+        <div class="section-heading"><div><h2>Testar envio real</h2><p class="muted">Este teste envia um e-mail real. Use um remetente verificado e um destinatário autorizado.</p></div></div>
         <form id="send-test" class="form-grid">
-          <div><label for="send-key">Project API key</label><input id="send-key" type="password" autocomplete="off" required /></div>
-          <div><label for="send-from">From</label><input id="send-from" type="email" placeholder="verified@example.org" required /></div>
-          <div><label for="send-to">To</label><input id="send-to" type="email" placeholder="recipient@example.org" required /></div>
-          <div><label for="send-subject">Subject</label><input id="send-subject" maxlength="255" value="MailMesh test" required /></div>
-          <div class="span-two"><label for="send-text">Text message</label><textarea id="send-text" rows="3" required>This is a MailMesh test message.</textarea></div>
-          <button type="submit">Send test message</button>
+          <div><label for="send-key">Chave API do projeto</label><input id="send-key" type="password" autocomplete="off" required /></div>
+          <div><label for="send-from">Remetente verificado</label><input id="send-from" type="email" placeholder="verified@example.org" required /></div>
+          <div><label for="send-to">Destinatário</label><input id="send-to" type="email" placeholder="recipient@example.org" required /></div>
+          <div><label for="send-subject">Assunto</label><input id="send-subject" maxlength="255" value="MailMesh test" required /></div>
+          <div class="span-two"><label for="send-text">Mensagem</label><textarea id="send-text" rows="3" required>This is a MailMesh test message.</textarea></div>
+          <button type="submit">Confirmar e enviar teste</button>
         </form>
       </section>
     </div>
     <p id="notice" role="status" aria-live="polite" class="notice" hidden></p>
-    <footer>MailMesh is an experimental self-hosted project. Acceptance does not guarantee final delivery.</footer>
+    <footer>MailMesh é experimental e self-hosted. HTTP 202 significa aceite pelo provedor, não entrega final.</footer>
   </main>
   <script type="module" src="./main.ts"></script>
 </body>
