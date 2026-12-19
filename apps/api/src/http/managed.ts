@@ -192,11 +192,15 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     if (claim.state==='limited') return reply.header('Retry-After',claim.retry).code(429).send({error:claim.reason});
     if (claim.state==='accepted') return reply.code(202).send({accepted:true,providerMessageId:claim.id,replayed:true});
     if (claim.state!=='new') return reply.code(409).send({error:'idempotency_'+claim.state});
-    let safeError='provider_unavailable', retryAfter=60;
+    let safeError='provider_unavailable', retryAfter=60, sawRateLimit=false;
     for(const provider of providers){
       try {
         const result=await factory(provider.kind,provider.token).send(message);
-        if (!result.accepted) return reply.code(502).send({error:'delivery_uncertain'});
+        if (!result.accepted) {
+          breaker.failure(provider.id);
+          req.log.warn({provider:provider.kind,providerId:provider.id}, 'provider did not confirm acceptance');
+          return reply.code(502).send({error:'delivery_uncertain'});
+        }
         try { claim.accept(result.providerMessageId); }
         catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
         breaker.success(provider.id);
@@ -211,9 +215,10 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
         if (err instanceof ProviderError && [401,403,429].includes(err.status)){
           req.log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected email');
           breaker.failure(provider.id);
-          safeError=err.status===429?'provider_rate_limit':'provider_configuration';
-          if (err.status===429 && err.retryAfter && /^\d{1,9}$/.test(err.retryAfter))
-            retryAfter=Number(err.retryAfter);
+          if (err.status===429) {
+            sawRateLimit=true;
+            if (err.retryAfter && /^\d{1,9}$/.test(err.retryAfter)) retryAfter=Number(err.retryAfter);
+          } else if (!sawRateLimit) safeError='provider_configuration';
           continue; // A definitive rejection permits trying the next provider.
         }
         req.log.warn({provider:provider.kind,providerId:provider.id,
@@ -227,7 +232,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
       }
     }
     try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
-    if (safeError==='provider_rate_limit') reply.header('Retry-After',retryAfter);
-    return reply.code(safeError==='provider_rate_limit'?429:502).send({error:safeError});
+    if (sawRateLimit) reply.header('Retry-After',retryAfter);
+    return reply.code(sawRateLimit?429:502).send({error:sawRateLimit?'provider_rate_limit':safeError});
   });
 }

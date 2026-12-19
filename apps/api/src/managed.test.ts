@@ -251,6 +251,37 @@ describe('managed control plane',()=>{
       if(path.startsWith('/v1/admin')) expect(response.statusCode).toBe(401);
     }
   });
+  it('records circuit failures on accepted:false and blocks ambiguous fallback',async()=>{
+    const calls:string[]=[];
+    const {app}=setup(kind=>({id:kind,send:async()=>{
+      calls.push(kind);return {accepted:false,providerMessageId:'not-confirmed'};
+    }}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-key-1234');
+    await addProvider(app,id,'brevo',1,'brevo-key-5678');
+    const send=()=>app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+key.token},payload:sender});
+    expect((await send()).json().error).toBe('delivery_uncertain');
+    expect((await send()).json().error).toBe('idempotency_pending');
+    expect(calls).toEqual(['resend']);
+    const circuits=(await app.inject({url:'/v1/admin/circuits',headers:adminHeaders})).json().circuits as Array<{failures:number}>;
+    expect(circuits[0]?.failures).toBe(1);
+  });
+  it('preserves upstream Retry-After after mixed 429 then 401',async()=>{
+    const calls:string[]=[];
+    const {app}=setup(kind=>({id:kind,send:async()=>{
+      calls.push(kind);throw new ProviderError(kind==='resend'?429:401,kind==='resend'?'42':null);
+    }}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-key-1234');
+    await addProvider(app,id,'brevo',1,'brevo-key-5678');
+    const result=await app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+key.token},payload:sender});
+    expect(result.statusCode).toBe(429);
+    expect(result.headers['retry-after']).toBe('42');
+    expect(result.json().error).toBe('provider_rate_limit');
+    expect(calls).toEqual(['resend','brevo']);
+  });
   it('uses Brevo after a definitive Resend 429',async()=>{
     const calls:string[]=[];
     const {app}=setup((kind)=>({id:kind,send:async()=>{

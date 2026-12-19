@@ -15,6 +15,10 @@ components:
       type: http
       scheme: bearer
       description: Revocable project API key starting with mm_
+    legacy:
+      type: http
+      scheme: bearer
+      description: MAILMESH_API_KEY protects the legacy metrics and email endpoints
   schemas:
     Email:
       type: object
@@ -39,6 +43,26 @@ paths:
       operationId: getHealth
       responses:
         '200': {description: API process is alive}
+  /ready:
+    get:
+      operationId: getReadiness
+      responses:
+        '200': {description: Ready to serve managed or legacy email}
+        '503': {description: Readiness checks failed}
+  /metrics:
+    get:
+      operationId: getLegacyMetrics
+      security: [{legacy: []}]
+      responses:
+        '200': {description: Legacy email request counters}
+        '401': {description: Unauthorized}
+  /v1/admin/circuits:
+    get:
+      operationId: getCircuits
+      security: [{admin: []}]
+      responses:
+        '200': {description: Per-process circuit breaker snapshot}
+        '401': {description: Unauthorized}
   /dashboard:
     get:
       operationId: getDashboard
@@ -82,7 +106,7 @@ paths:
               additionalProperties: false
               required: [name]
               properties:
-                name: {type: string, minLength: 1, maxLength: 100}
+                name: {type: string, minLength: 1, maxLength: 100, pattern: '\S'}
       responses:
         '201': {description: Project created}
   /v1/admin/projects/{projectId}/keys:
@@ -108,9 +132,19 @@ paths:
               additionalProperties: false
               required: [name]
               properties:
-                name: {type: string, minLength: 1, maxLength: 100}
+                name: {type: string, minLength: 1, maxLength: 100, pattern: '\S'}
       responses:
         '201': {description: New key returned once}
+  /v1/admin/projects/{projectId}/keys/{id}:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: revokeProjectKey
+      security: [{admin: []}]
+      responses:
+        '204': {description: Project key revoked}
+        '404': {description: Key missing or revoked}
   /v1/admin/projects/{projectId}/providers:
     parameters:
       - name: projectId
@@ -163,6 +197,12 @@ paths:
         '400': {description: Invalid priority}
         '401': {description: Unauthorized}
         '404': {description: Provider missing, disabled or owned by a different project}
+    delete:
+      operationId: disableProvider
+      security: [{admin: []}]
+      responses:
+        '204': {description: Provider disabled}
+        '404': {description: Provider missing or disabled}
 
   /v1/admin/projects/{projectId}:
     parameters:
@@ -179,7 +219,7 @@ paths:
               additionalProperties: false
               required: [name]
               properties:
-                name: {type: string, minLength: 1, maxLength: 100}
+                name: {type: string, minLength: 1, maxLength: 100, pattern: '\S'}
       responses:
         '200': {description: Project renamed}
         '400': {description: Invalid project name}
@@ -193,3 +233,59 @@ paths:
         '204': {description: Project deactivated without removing data}
         '401': {description: Unauthorized}
         '404': {description: Project not active or not found}
+
+  /v1/admin/projects/{projectId}/deliveries/inspect:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: inspectDelivery
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [idempotencyKey]
+              properties:
+                idempotencyKey: {type: string, pattern: '^[a-zA-Z0-9._/-]{1,128}$'}
+      responses:
+        '200': {description: Accepted or pending status}
+        '404': {description: Project or delivery not found}
+        '503': {description: Storage unavailable}
+  /v1/admin/projects/{projectId}/deliveries/reconcile:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: reconcileDelivery
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [idempotencyKey, decision, confirmation]
+              properties:
+                idempotencyKey: {type: string, pattern: '^[a-zA-Z0-9._/-]{1,128}$'}
+                decision: {type: string, enum: [accepted, not_accepted]}
+                providerMessageId: {type: string, minLength: 1, maxLength: 512}
+                confirmation: {type: string, const: I_HAVE_CHECKED_PROVIDER_RECORDS}
+      responses:
+        '200': {description: Pending delivery reconciled with an audit record}
+        '400': {description: Missing providerMessageId for accepted decision}
+        '404': {description: Project not found}
+        '409': {description: Delivery is not pending}
+        '503': {description: Storage unavailable}
+  /v1/admin/projects/{projectId}/deliveries/reconciliations:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getReconciliations
+      security: [{admin: []}]
+      responses:
+        '200': {description: Latest project reconciliation records}
+        '404': {description: Project not found}
+        '503': {description: Storage unavailable}
