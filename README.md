@@ -1,81 +1,23 @@
 # MailMesh
 
-Self-hosted email API in early development. Node.js 24, pnpm 9.15.4.
+**Experimental open-source self-hosted email API.** Node.js 24 / pnpm 9.15.4.
 
-## Local setup
+Supports a legacy single-provider Resend endpoint `POST /emails` and an opt-in managed API `POST /v1/emails` with project-scoped keys, AES-256-GCM-encrypted provider secrets and deterministic Resend/Brevo routing.
 
-Run these commands from the repository root.
+Start: `corepack enable && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test`.
 
-```sh
-corepack enable
-pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm test
-pnpm --filter @mailmesh/api dev
-```
+**Documentation:** [Managed API](docs/managed-api.md). A `202` response is provider acceptance, not inbox delivery. **Not production ready.** Never store production secrets in Git.
 
-GET http://127.0.0.1:3000/health is public. Delivery returns 503 until
-both MAILMESH_API_KEY (a long random local secret) and RESEND_API_KEY
-are exported in the server environment. The example file is a template
-and is not loaded automatically. PORT defaults to 3000.
+## Roadmap
 
-## Send plain text
+- [x] Strict TypeScript monorepo and contracts
+- [x] Resend adapter and durable local idempotency
+- [x] Brevo adapter and safe fallback after definitive rejection
+- [x] Per-project keys and encrypted provider credentials
+- [ ] Dashboard and self-service onboarding
+- [ ] Provider webhooks and delivery status
+- [ ] Distributed queue, PostgreSQL, durable job recovery
+- [ ] Public SDK and adapter plugin packages
+- [ ] Benchmarks and production hardening
 
-Use a verified sender and replace the example addresses. This calls Resend
-and can deliver real mail. Keep the Resend key on the server.
-
-```sh
-curl -i http://127.0.0.1:3000/emails \
-  -H "Authorization: Bearer $MAILMESH_API_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"from":"sender@example.org","to":["recipient@example.org"],"subject":"Hello","text":"Hello world","idempotencyKey":"receipt/123"}'
-```
-
-202 means the provider accepted the request. Final delivery is unconfirmed.
-Use 1–50 unique recipients and a unique key per logical send (1–128 letters,
-digits, dots, underscores, slashes or hyphens). Reuse the same key and payload
-to retrieve a previous acceptance (202). A changed payload returns 409
-(idempotency_conflict). HTTP 422 and 429 release the reservation for retry.
-Respect provider rate limits. No automatic retries or failover are enabled.
-
-## Storage and recovery
-
-The server uses Node SQLite. MAILMESH_DB defaults to mailmesh.sqlite relative
-to the process working directory. Set an absolute path on persistent local
-storage and use the same file for all workers on one host. Protect and back
-up this file. Separate hosts or database files cannot coordinate delivery.
-Records retain key and payload hashes, creation time and provider ID indefinitely.
-Monitor disk usage. Never remove the database to clear a single conflict.
-
-A 10-second upstream timeout (504), crash or uncertain failure (502) may
-leave a pending record. Repeating a pending request returns 409
-(idempotency_pending) without sending. Check the provider logs before
-intervening. Stop workers and back up SQLite before manual reconciliation.
-Find the row by the SHA-256 hex digest of the UTF-8 key. Set provider_id
-if accepted, or remove only the pending row after confirming non-acceptance.
-If uncertain, keep the reservation. A new key may cause duplicate delivery.
-
-400 indicates invalid input, 401 invalid local credentials and 503 disabled
-delivery or unavailable storage. Tests use a simulated provider.
-
-## Limits and monitoring
-
-Set MAILMESH_PER_MINUTE (default 60 dispatch attempts per UTC minute)
-and MAILMESH_DAILY_RECIPIENTS (default 1000 recipient attempts per UTC day)
-to positive integers. Fixed windows are shared by workers using the same
-SQLite file. Provider failures consume capacity. Replays, local rejections
-and conflicts detected before dispatch do not. Local limits return 429 with
-Retry-After in seconds. Split batches larger than the daily budget using
-distinct keys. These limits do not throttle unauthenticated HTTP traffic.
-
-GET /ready checks local configuration and SQLite readability, without
-contacting Resend. GET /metrics requires the API bearer token and reports
-per-process HTTP response counts for POST /emails since startup, including
-replays. These are not delivery counts. The server logs JSON request IDs,
-status codes, duration and upstream error codes.
-
-Provider credential rejection returns 502 provider_configuration. Correct
-credentials before retrying. Provider validation returns 422. These definite
-rejections release the key, as does 429 provider_rate_limit (numeric
-Retry-After or 60 seconds by default). Provider conflicts, timeouts and
-uncertain failures retain reservations for reconciliation.
+The managed API is opt-in using `MAILMESH_MASTER_KEY` and `MAILMESH_ADMIN_KEY`. For the legacy API usage, see the implementation at `apps/api/src/app.ts`.
