@@ -46,6 +46,14 @@ afterEach(async()=>{
   for(const dir of dirs.splice(0)) rmSync(dir,{recursive:true,force:true});
 });
 describe('managed control plane',()=>{
+  it('authenticates before schema validation and exposes managed readiness',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'ok'})}));
+    expect((await app.inject('/ready')).statusCode).toBe(200);
+    expect((await app.inject({method:'POST',url:'/v1/emails',payload:{}})).statusCode).toBe(401);
+    expect((await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer invalid'},payload:{}})).statusCode).toBe(401);
+    const id=await project(app),key=await issueKey(app,id);
+    expect((await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:{}})).statusCode).toBe(400);
+  });
   it('requires admin authentication and stores secrets encrypted',async()=>{
     const {app,dir}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'abc'})}));
     expect((await app.inject({method:'POST',url:'/v1/admin/projects',payload:{name:'X'}})).statusCode).toBe(401);

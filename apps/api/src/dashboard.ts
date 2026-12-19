@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 const dist = fileURLToPath(new URL('../dashboard/dist/', import.meta.url));
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 export function registerDashboard(app: FastifyInstance) {
+  app.get('/dashboard/', async (_request, reply) => reply.redirect('/dashboard', 308));
   app.get('/dashboard', async (_request, reply) => {
     reply.header('Content-Security-Policy', csp).header('Cache-Control','no-store');
     try {
