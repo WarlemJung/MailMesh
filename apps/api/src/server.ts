@@ -22,4 +22,5 @@ if (process.env.MAILMESH_ADMIN_KEY || process.env.MAILMESH_MASTER_KEY) {
   });
 }
 const port = Number(process.env.PORT ?? 3000);
-await app.listen({ port, host: '127.0.0.1' });
+const host = process.env.HOST?.trim() || '127.0.0.1';
+await app.listen({ port, host });
