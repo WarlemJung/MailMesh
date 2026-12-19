@@ -61,3 +61,18 @@ code{color:#aecbff}.notice{position:sticky;bottom:18px;border-radius:12px;backgr
 .priority-warning{color:#f8dcae;border:1px solid #8d653b;background:#3a2b20;padding:13px;border-radius:10px;font-size:13px;line-height:1.5;margin:-3px 0 20px}
 .field-help{display:block;color:#a9bedc;font-size:12px;margin-top:6px}
 @media(max-width:560px){.provider-record .priority-toggle{margin-left:0}.provider-record .priority-editor input{width:100%}.provider-record .priority-editor button{flex:1}}
+
+/* Project lifecycle — deliberate, protected actions */
+.project-management{margin-top:18px}
+.project-rename-form{display:flex;flex-wrap:wrap;align-items:end;gap:10px}
+.project-rename-form>div{flex:1;min-width:230px}
+.project-danger-zone{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid #61404a}
+.project-danger-zone strong{color:#f0b4bf;font-size:14px}
+.project-danger-zone p{max-width:670px;color:#bca7b2;line-height:1.55;font-size:12px;margin:5px 0 0}
+.project-danger-zone button{color:#ffb8c1;border-color:#895765}
+.archived-projects{margin-bottom:18px}
+.archived-projects summary{cursor:pointer;font-weight:700;color:#adbfde}
+.archived-projects summary span{font-size:11px;color:#aebfe3;margin-left:5px}
+.archived-list{display:grid;gap:6px;padding-top:14px}
+.archived-list p{margin:0;padding:10px 12px;border:1px solid #344660;border-radius:9px;color:#a9bddc;font-size:13px}
+@media(max-width:560px){.project-rename-form{display:grid}.project-rename-form>div{min-width:0}.project-danger-zone button{width:100%}}

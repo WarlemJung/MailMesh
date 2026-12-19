@@ -39,6 +39,22 @@
           <form id="new-project"><label for="project-name">Criar projeto</label><div class="inline-form"><input id="project-name" placeholder="Ex.: Minha loja" maxlength="100" required /><button type="submit">Criar e configurar</button></div></form>
         </div>
       </section>
+      <section id="project-management" class="card project-management" hidden>
+        <div class="section-heading"><div><h2>Gerenciar projeto atual</h2><p class="muted">Altere o nome sem mudar as chaves ou o roteamento dos provedores.</p></div></div>
+        <form id="rename-project" class="project-rename-form">
+          <div><label for="rename-project-name">Nome do projeto</label><input id="rename-project-name" maxlength="100" required /></div>
+          <button type="submit">Salvar nome</button>
+        </form>
+        <div class="project-danger-zone">
+          <div><strong>Desativar projeto</strong><p>Interrompe imediatamente o acesso de todas as chaves deste projeto. Os dados permanecem no SQLite. Não há reativação pelo painel.</p></div>
+          <button id="deactivate-project" type="button" class="ghost danger" disabled>Desativar projeto</button>
+        </div>
+      </section>
+      <details id="archived-projects" class="card archived-projects" hidden>
+        <summary>Projetos desativados <span id="archived-count">0</span></summary>
+        <div id="archived-list" class="archived-list"></div>
+        <p class="muted">Esses projetos não podem enviar e-mails com suas chaves antigas. Os registros permanecem para auditoria.</p>
+      </details>
       <div class="guide-steps" aria-label="Etapas recomendadas">
         <p><strong>01</strong> Cadastre Resend ou Brevo</p>
         <p><strong>02</strong> Gere a chave da aplicação</p>

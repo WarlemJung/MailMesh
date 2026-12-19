@@ -44,3 +44,7 @@ Um resultado incerto continua exigindo inspeção ou reconciliação no backend;
 ## Prioridade e roteamento
 
 No painel **Provedores**, o administrador pode editar a prioridade de um provedor ativo sem recadastrar sua credencial (API PATCH autenticada). O formulário sugere `max(prioridades ativas) + 1`, limitado a 10000. O frontend sinaliza empates entre provedores ativos e exige confirmação para criar outro empate, pois o desempate é por UUID. A alteração afeta somente os próximos envios; replays idempotentes não fazem novo roteamento.
+
+## Gerenciamento de projetos
+
+No painel **Visão geral**, o projeto ativo pode ser renomeado pelo endpoint administrativo PATCH sem invalidar suas chaves. A opção **Desativar projeto** solicita que o administrador digite exatamente o nome do projeto e avisa que não há reativação disponível no painel. A desativação invalida imediatamente todas as chaves desse projeto, enquanto credenciais criptografadas, histórico e auditoria continuam no SQLite. Projetos inativos deixam de aparecer no seletor de projetos utilizáveis e são mostrados apenas em uma seção de consulta; o total da visão geral conta somente projetos ativos.
