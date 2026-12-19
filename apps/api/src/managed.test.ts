@@ -6,8 +6,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import type { EmailProviderAdapter } from '@mailmesh/core';
 import { buildApp } from './http/app.js';
 import { attachManagedRoutes } from './http/managed.js';
-import { ProviderError } from './resend.js';
-import { brevo } from './brevo.js';
+import { ProviderError } from '@mailmesh/core';
+import { brevo } from '@mailmesh/adapter-brevo';
 
 const ADMIN = 'admin-secret-with-more-than-thirty-two-characters';
 const sender = { from: 'sender@example.org', to: ['recipient@example.org'], subject:'Hi', text:'Hello', idempotencyKey:'order/1' };

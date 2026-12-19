@@ -10,11 +10,11 @@ MailMesh is a strict TypeScript pnpm monorepo. The API is an executable applicat
 - `apps/api/src/storage`: SQLite delivery ledger, idempotency, per-project quotas and reconciliation.
 - `apps/api/src/resilience`: process-local circuit breaker.
 - `apps/api/src/server.ts`: application composition and runtime configuration.
-- `apps/api/src/resend.ts` and `brevo.ts`: provider implementations **still inside the API** pending a separate, tested package extraction.
+- `packages/adapters/resend` and `packages/adapters/brevo`: independently versionable provider adapter packages sharing core contracts and ProviderError.
 
 ## Planned adapter packages
 
-The `packages/adapters/*` workspace pattern is deliberately reserved for future adapter packages; pnpm safely ignores unmatched patterns. The next phase will extract Resend and Brevo into independent workspace packages with contract tests and a lockfile update. Do not introduce a runtime plugin loader or claim external npm compatibility until tested.
+The `packages/adapters/*` workspace pattern now matches two concrete packages. A dynamic runtime plugin loader and public npm compatibility are not implemented.
 
 ## Refactoring safety
 

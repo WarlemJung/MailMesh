@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, it, expect, vi, afterEach } from 'vitest';
 import { buildApp } from './http/app.js';
-import { resend } from './resend.js';
+import { resend } from '@mailmesh/adapter-resend';
 
 const payload = {
   from: 'sender@example.org', to: ['receiver@example.org'],
