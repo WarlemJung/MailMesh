@@ -44,6 +44,10 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const store = openControl(options.controlDb, masterKey);
   const ledger = openLedger(options.ledgerDb);
   const breaker = new CircuitBreaker();
+  app.decorate('managedReadiness', () => {
+    try { return ledger.ready() && Array.isArray(store.projects()); }
+    catch { return false; }
+  });
   app.addHook('onClose', async () => { store.close(); ledger.close(); });
   const factory = options.adapterFactory ?? ((kind: ProviderKind, token: string) => kind === 'resend' ? resend(token) : brevo(token));
   const onlyAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -117,20 +121,30 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     try {return {reconciliations:ledger.reconciliations(req.params.projectId)};}
     catch {return reply.code(503).send({error:'storage_unavailable'});}
   });
-  app.post<{Body:EmailMessage}>('/v1/emails', {schema:{body:emailSchema}},async (req,reply)=>{
-    const header=req.headers.authorization;
-    if (!header?.startsWith('Bearer ')) return reply.code(401).send({error:'unauthorized'});
-    const project=store.resolveKey(header.slice(7));
-    if (!project) return reply.code(401).send({error:'unauthorized'});
+  const authenticatedProjects = new WeakMap<FastifyRequest, string>();
+  app.post<{Body:EmailMessage}>('/v1/emails', {
+    schema:{body:emailSchema},
+    onRequest: async (req, reply) => {
+      const header=req.headers.authorization;
+      if (!header?.startsWith('Bearer ')) return reply.code(401).send({error:'unauthorized'});
+      let project;
+      try { project=store.resolveKey(header.slice(7)); }
+      catch { return reply.code(503).send({error:'storage_unavailable'}); }
+      if (!project) return reply.code(401).send({error:'unauthorized'});
+      authenticatedProjects.set(req,project.id);
+    },
+  },async (req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if (!projectId) return reply.code(401).send({error:'unauthorized'});
     let providers;
-    try { providers=store.activeProviders(project.id); }
+    try { providers=store.activeProviders(projectId); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
     if (!providers.length) return reply.code(503).send({error:'no_provider'});
     providers = providers.filter(p => breaker.isAvailable(p.id));
     if (!providers.length) return reply.code(503).send({error:'all_provider_circuits_open'});
-    const key = scopedKey(project.id, req.body.idempotencyKey);
+    const key = scopedKey(projectId, req.body.idempotencyKey);
     let claim;
-    try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily,project.id); }
+    try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily,projectId); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
     if (claim.state==='limited') return reply.header('Retry-After',claim.retry).code(429).send({error:claim.reason});
     if (claim.state==='accepted') return reply.code(202).send({accepted:true,providerMessageId:claim.id,replayed:true});

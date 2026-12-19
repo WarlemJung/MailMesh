@@ -24,8 +24,16 @@ describe('delivery', () => {
   it('keeps health available without credentials and disables delivery', async () => {
     const empty = buildApp();
     expect((await empty.inject('/health')).statusCode).toBe(200);
-    expect((await empty.inject(request)).statusCode).toBe(503);
+    expect((await empty.inject(request)).statusCode).toBe(401);
+    expect((await empty.inject({...request,headers:{}})).statusCode).toBe(401);
     await empty.close();
+  });
+
+  it('authenticates before checking provider availability', async () => {
+    const noProvider=buildApp('valid-key');
+    expect((await noProvider.inject({...request,headers:{authorization:'Bearer wrong'},payload:{}})).statusCode).toBe(401);
+    expect((await noProvider.inject({...request,headers:{authorization:'Bearer valid-key'}})).statusCode).toBe(503);
+    await noProvider.close();
   });
 
   it('blocks bad credentials and invalid messages before sending', async () => {

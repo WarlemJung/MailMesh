@@ -40,7 +40,8 @@ export function buildApp(key?: string, provider?: EmailProviderAdapter, dbPath =
     req.log.info({ status, elapsedMs: reply.elapsedTime }, 'email request');
   });
   app.get('/ready', async (_, reply) => {
-    const ready = configured && ledger.ready();
+    const managedReady = app.hasDecorator('managedReadiness') && app.getDecorator<() => boolean>('managedReadiness')();
+    const ready = ledger.ready() && (configured || managedReady);
     return reply.code(ready ? 200 : 503).send({ ready });
   });
   app.get('/metrics', async (req, reply) => {
@@ -51,11 +52,11 @@ export function buildApp(key?: string, provider?: EmailProviderAdapter, dbPath =
   app.post<{ Body: EmailMessage }>('/emails', {
     schema: { body: schema },
     async onRequest(req, reply) {
-      if (!configured) {
-        return reply.code(503).send({ error: 'delivery_unavailable' });
-      }
       if (!authorized(req.headers.authorization)) {
         return reply.code(401).send({ error: 'unauthorized' });
+      }
+      if (!configured) {
+        return reply.code(503).send({ error: 'delivery_unavailable' });
       }
     },
   }, async (req, reply) => {
