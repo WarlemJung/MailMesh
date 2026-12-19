@@ -26,3 +26,6 @@ export function selectProvider(providers: readonly ProviderStatus[]): ProviderSt
     .filter(p => p.enabled && p.healthy && p.remainingQuota > 0)
     .sort((a,b) => a.priority - b.priority || a.id.localeCompare(b.id))[0] ?? null;
 }
+
+export { MailMeshClient, MailMeshApiError } from './client.js';
+export type { MailMeshClientOptions, AcceptedMessage } from './client.js';

@@ -1,0 +1,23 @@
+services:
+  mailmesh:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      MAILMESH_DB: /data/mailmesh.sqlite
+      MAILMESH_CONTROL_DB: /data/mailmesh.control.sqlite
+      MAILMESH_ADMIN_KEY: ${MAILMESH_ADMIN_KEY:?Provide a long random admin key}
+      MAILMESH_MASTER_KEY: ${MAILMESH_MASTER_KEY:?Provide a base64url encoded 32-byte key}
+      MAILMESH_PER_MINUTE: ${MAILMESH_PER_MINUTE:-60}
+      MAILMESH_DAILY_RECIPIENTS: ${MAILMESH_DAILY_RECIPIENTS:-1000}
+    volumes:
+      - mailmesh-data:/data
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  mailmesh-data:

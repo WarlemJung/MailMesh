@@ -5,6 +5,7 @@ import { openControl, type ProviderKind } from './control.js';
 import { openLedger } from './ledger.js';
 import { resend, ProviderError } from './resend.js';
 import { brevo } from './brevo.js';
+import { CircuitBreaker } from './circuit.js';
 
 const nameSchema = { type: 'string', minLength: 1, maxLength: 100 };
 const uuidSchema = { type: 'string', format: 'uuid' };
@@ -42,6 +43,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   if (![perMinute,daily].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid quotas');
   const store = openControl(options.controlDb, masterKey);
   const ledger = openLedger(options.ledgerDb);
+  const breaker = new CircuitBreaker();
   app.addHook('onClose', async () => { store.close(); ledger.close(); });
   const factory = options.adapterFactory ?? ((kind: ProviderKind, token: string) => kind === 'resend' ? resend(token) : brevo(token));
   const onlyAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -51,6 +53,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     schema: {body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
   }, async (req, reply) => reply.code(201).send(store.addProject(req.body.name)));
   app.get('/v1/admin/projects', {onRequest:onlyAdmin}, async () => ({projects:store.projects()}));
+  app.get('/v1/admin/circuits', {onRequest:onlyAdmin}, async () => ({circuits:breaker.snapshot()}));
   app.post<{Params:{projectId:string};Body:{name:string}}>('/v1/admin/projects/:projectId/keys', {
     schema: {params:paramsProject,body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
   }, async (req,reply) => {
@@ -91,6 +94,8 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     try { providers=store.activeProviders(project.id); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
     if (!providers.length) return reply.code(503).send({error:'no_provider'});
+    providers = providers.filter(p => breaker.isAvailable(p.id));
+    if (!providers.length) return reply.code(503).send({error:'all_provider_circuits_open'});
     const key = createHash('sha256').update(project.id).update('\0').update(req.body.idempotencyKey).digest('hex');
     let claim;
     try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily); }
@@ -105,6 +110,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
         if (!result.accepted) return reply.code(502).send({error:'delivery_uncertain'});
         try { claim.accept(result.providerMessageId); }
         catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
+        breaker.success(provider.id);
         return reply.code(202).send({...result,provider:provider.kind});
       } catch(err){
         if (err instanceof ProviderError && [400,422].includes(err.status)){
@@ -112,11 +118,13 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
           return reply.code(422).send({error:'provider_validation'});
         }
         if (err instanceof ProviderError && [401,403,429].includes(err.status)){
+          breaker.failure(provider.id);
           safeError=err.status===429?'provider_rate_limit':'provider_configuration';
           if (err.status===429 && err.retryAfter && /^\d{1,9}$/.test(err.retryAfter))
             retryAfter=Number(err.retryAfter);
           continue; // A definitive rejection permits trying the next provider.
         }
+        breaker.failure(provider.id);
         // Timeouts, 409 and 5xx may have sent the message; do NOT fall back.
         if (err instanceof Error && err.name==='TimeoutError')
           return reply.code(504).send({error:'provider_timeout'});
