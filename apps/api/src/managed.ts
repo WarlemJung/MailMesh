@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { openControl, type ProviderKind } from './control.js';
@@ -44,7 +44,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const ledger = openLedger(options.ledgerDb);
   app.addHook('onClose', async () => { store.close(); ledger.close(); });
   const factory = options.adapterFactory ?? ((kind: ProviderKind, token: string) => kind === 'resend' ? resend(token) : brevo(token));
-  const onlyAdmin = async (req: {headers: {authorization?: string}}, reply: {code: (n: number) => {send:(x:unknown)=>unknown}}) => {
+  const onlyAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!bearer(req.headers.authorization, options.adminKey)) return reply.code(401).send({error:'unauthorized'});
   };
   app.post<{Body:{name:string}}>('/v1/admin/projects', {

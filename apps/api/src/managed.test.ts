@@ -120,7 +120,7 @@ describe('Brevo adapter',()=>{
   it('sends mapped payload without exposing credential in body',async()=>{
     const calls:{url:string; init?:RequestInit}[]=[];
     const transport=async (input:RequestInfo|URL,init?:RequestInit)=>{
-      calls.push({url:String(input),init});
+      calls.push(init ? {url:String(input),init} : {url:String(input)});
       return Response.json({messageId:'brevo-1'}, {status:201});
     };
     const result=await brevo('test-secret',transport).send(sender);
