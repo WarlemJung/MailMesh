@@ -26,6 +26,6 @@ Reconciliation requires an administrator to inspect the provider records and exp
 
 ## Important current limitations
 
-The implementation is designed for one host sharing a persistent SQLite ledger. It has no distributed queue, PostgreSQL storage, tenant-specific quota policies, webhook-based final-delivery tracking, automatic key rotation or full disaster-recovery automation.
+The implementation is designed for one host sharing a persistent SQLite ledger. It has no distributed queue, PostgreSQL storage, per-project configurable quota plans, webhook-based final-delivery tracking, automatic key rotation or full disaster-recovery automation.
 
-The roadmap for distributed deployments includes PostgreSQL, a durable Redis/BullMQ queue with transactional outbox, delivery webhooks, key rotation, tenant rate budgets, observability, load tests and operational runbooks. These are not implemented yet.
+The roadmap for distributed deployments includes PostgreSQL, a durable Redis/BullMQ queue with transactional outbox, delivery webhooks, key rotation, configurable tenant quota plans, observability, load tests and operational runbooks. These are not implemented yet.

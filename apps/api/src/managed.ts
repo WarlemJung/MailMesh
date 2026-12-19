@@ -130,7 +130,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     if (!providers.length) return reply.code(503).send({error:'all_provider_circuits_open'});
     const key = scopedKey(project.id, req.body.idempotencyKey);
     let claim;
-    try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily); }
+    try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily,project.id); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
     if (claim.state==='limited') return reply.header('Retry-After',claim.retry).code(429).send({error:claim.reason});
     if (claim.state==='accepted') return reply.code(202).send({accepted:true,providerMessageId:claim.id,replayed:true});
