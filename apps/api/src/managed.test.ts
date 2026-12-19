@@ -136,6 +136,41 @@ describe('managed control plane',()=>{
     expect((await send({...sender,idempotencyKey:'not-accepted-yet'})).json().error).toBe('no_provider');
     expect(sends).toBe(1);
   });
+  it('updates provider priority without replacing tokens and changes routing for new sends', async()=>{
+    const calls:string[]=[];
+    const {app}=setup(kind=>({id:kind,send:async()=>{
+      calls.push(kind); return {accepted:true,providerMessageId:'upstream-'+calls.length};
+    }}));
+    const a=await project(app,'A'),b=await project(app,'B'),key=await issueKey(app,a);
+    const resendId=(await addProvider(app,a,'resend',0,'private-resend-secret')).json().id as string;
+    const brevoId=(await addProvider(app,a,'brevo',0,'private-brevo-secret')).json().id as string;
+    const path=(projectId:string,id:string)=>'/v1/admin/projects/'+projectId+'/providers/'+id;
+    const update=(projectId:string,id:string,body:unknown)=>app.inject({
+      method:'PATCH',url:path(projectId,id),headers:adminHeaders,payload:body,
+    });
+    expect((await app.inject({method:'PATCH',url:path(a,resendId),payload:{priority:2}})).statusCode).toBe(401);
+    for(const priority of [-1,1.5,10001,'invalid'])
+      expect((await update(a,resendId,{priority})).statusCode).toBe(400);
+    expect((await update(a,resendId,{})).statusCode).toBe(400);
+    expect((await update(a,resendId,{priority:2,token:'injected'})).statusCode).toBe(400);
+    expect((await update(b,resendId,{priority:2})).statusCode).toBe(404);
+    const updated=await update(a,resendId,{priority:2});
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({id:resendId,kind:'resend',priority:2,enabled:1});
+    expect(updated.body).not.toContain('private-resend-secret');
+    const list=await app.inject({url:'/v1/admin/projects/'+a+'/providers',headers:adminHeaders});
+    expect(list.json().providers[0].id).toBe(brevoId);
+    const send=(idempotencyKey:string)=>app.inject({method:'POST',url:'/v1/emails',
+      headers:{authorization:'Bearer '+key.token},payload:{...sender,idempotencyKey}});
+    expect((await send('routing-1')).json().provider).toBe('brevo');
+    expect((await update(a,resendId,{priority:0})).statusCode).toBe(200);
+    expect((await update(a,brevoId,{priority:3})).statusCode).toBe(200);
+    expect((await send('routing-2')).json().provider).toBe('resend');
+    expect((await send('routing-1')).json()).toMatchObject({replayed:true,providerMessageId:'upstream-1'});
+    expect(calls).toEqual(['brevo','resend']);
+    expect((await app.inject({method:'DELETE',url:path(a,resendId),headers:adminHeaders})).statusCode).toBe(204);
+    expect((await update(a,resendId,{priority:5})).statusCode).toBe(404);
+  });
   it('uses Brevo after a definitive Resend 429',async()=>{
     const calls:string[]=[];
     const {app}=setup((kind)=>({id:kind,send:async()=>{
