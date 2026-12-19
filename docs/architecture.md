@@ -9,10 +9,12 @@ The administrator uses the mobile-first Vite/TypeScript console on /dashboard an
 ## Components
 
 - packages/core: provider interface, routing helper and server-side SDK.
-- apps/api/src/control.ts: project registry, API key digests and encrypted provider credentials.
-- apps/api/src/managed.ts: managed routes, authentication, routing, safe failover and validation.
-- apps/api/src/ledger.ts: local idempotency, quotas and recovery audit.
-- apps/api/src/resend.ts and brevo.ts: provider transports.
+- apps/api/src/control/store.ts: project registry, API key digests and encrypted provider credentials.
+- apps/api/src/http/managed.ts: managed routes, authentication, routing, safe failover and validation.
+- apps/api/src/storage/ledger.ts: local idempotency, quotas and recovery audit.
+- packages/adapters/resend and packages/adapters/brevo: provider transports.
+- apps/api/src/resilience/circuit.ts: process-local circuit breaker.
+- apps/api/src/http/dashboard-routes.ts: serves frontend assets and canonical redirects.
 - apps/api/dashboard: responsive control panel, compiled by Vite.
 - Dockerfile and compose.yaml: single-host self-hosted installation.
 
