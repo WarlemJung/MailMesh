@@ -77,7 +77,8 @@ export function buildApp(key?: string, provider?: EmailProviderAdapter, dbPath =
     try {
       const result = await provider!.send(req.body);
       if (result.accepted) {
-        claim.accept(result.providerMessageId);
+        try { claim.accept(result.providerMessageId); }
+        catch { return reply.code(503).send({ error: 'delivery_state_unconfirmed' }); }
         return reply.code(202).send(result);
       }
     } catch (error) {

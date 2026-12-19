@@ -1,0 +1,77 @@
+# MailMesh — Managed API (experimental)
+
+The project control plane is **opt-in** and intended for **one self-hosted host**. It is not a SaaS, and it has not been certified for production use.
+
+## Configuration
+
+Requires Node.js 24+ and pnpm 9.15.4. Set both environment variables below.
+Use distinct secrets, generated independently:
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+```
+
+- `MAILMESH_ADMIN_KEY`: long random bearer token, minimum 32 characters.
+- `MAILMESH_MASTER_KEY`: base64url encoding of exactly 32 random bytes; protects provider tokens and hashes API keys.
+- `MAILMESH_CONTROL_DB`: absolute path to persistent control SQLite database.
+- `MAILMESH_DB`: absolute path to persistent delivery/idempotency SQLite database.
+
+Export the variables in your shell or your secret manager, then start with `pnpm --filter @mailmesh/api dev`.
+The example `.env.example` is **not** loaded automatically.
+
+**Do not change or lose the master key without a migration:** encrypted provider credentials will become unreadable and existing API key digests will stop resolving. Store both databases and the master key in secure backups. Never expose admin endpoints publicly without TLS, a reverse proxy and network access controls.
+
+## Initialize a project
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/admin/projects \
+  -H "Authorization: Bearer $MAILMESH_ADMIN_KEY" \
+  -H "Content-Type: application/json" -d '{"name":"My App"}'
+```
+
+Copy the returned project UUID. To create a project key:
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/admin/projects/PROJECT_ID/keys \
+  -H "Authorization: Bearer $MAILMESH_ADMIN_KEY" \
+  -H "Content-Type: application/json" -d '{"name":"Production"}'
+```
+
+Save the `mm_...` token when returned. The plaintext key is never stored or shown again.
+
+## Register one or more providers
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/admin/projects/PROJECT_ID/providers \
+  -H "Authorization: Bearer $MAILMESH_ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"kind":"resend","priority":0,"token":"YOUR_RESEND_API_KEY"}'
+```
+
+Repeat with `kind:"brevo"`, `priority:1`. Provider credentials use AES-256-GCM at rest. Lower `priority` values are attempted first. **There is no automatic provider discovery.**
+
+## Send a message
+
+```bash
+curl -X POST http://127.0.0.1:3000/v1/emails \
+  -H "Authorization: Bearer $MAILMESH_PROJECT_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"from":"verified@example.org","to":["receiver@example.org"],"subject":"Hello","text":"Hi","idempotencyKey":"invoice-42"}'
+```
+
+Response `202` means *accepted by the provider*, **not delivered**. Reusing the same key and payload in the same project replays acceptance without re-sending. Using the key with different payload returns `409`.
+
+Only definite provider rejections `401/403/429` trigger a next-provider attempt. On timeouts, `409`, `5xx`, crashes or network uncertainty, the idempotency record stays pending and **automatic fallback is prohibited** to avoid duplicate delivery. Pending states need manual reconciliation against provider records.
+
+All recipient limits and per-minute limits are currently **global to the local SQLite ledger** (not per project). No queue, webhooks, SDK, GUI, distributed cluster or guaranteed delivery is implemented yet. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
+
+## Admin endpoints
+
+- `GET /v1/admin/projects`: list projects
+- `POST /v1/admin/projects`: create project
+- `GET/POST /v1/admin/projects/:projectId/keys`: list/issue keys
+- `DELETE /v1/admin/projects/:projectId/keys/:id`: revoke a key
+- `GET/POST /v1/admin/projects/:projectId/providers`: list/register provider credentials
+- `DELETE /v1/admin/projects/:projectId/providers/:id`: disable provider
+
+Admin routes require the global admin bearer secret. Never log or publish it.
