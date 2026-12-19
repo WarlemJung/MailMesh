@@ -1,6 +1,6 @@
 # MailMesh
 
-Self-hosted email API in early development. Node.js 22+, pnpm 9.15.4.
+Self-hosted email API in early development. Node.js 24, pnpm 9.15.4.
 
 ## Local setup
 
@@ -34,10 +34,26 @@ curl -i http://127.0.0.1:3000/emails \
 202 means the provider accepted the request. Final delivery is unconfirmed.
 Use 1–50 unique recipients and a unique key per logical send (1–128 letters,
 digits, dots, underscores, slashes or hyphens). Reuse the same key and payload
-when retrying an uncertain result. Deduplication depends on Resend's retention
-window. There is no local persistence, queue, failover or automatic retry.
+to retrieve a previous acceptance (202). A changed payload returns 409
+(idempotency_conflict). HTTP 422 and 429 release the reservation for retry.
+Respect provider rate limits. No automatic retries or failover are enabled.
 
-400 indicates invalid input, 401 invalid local credentials, 409 a conflict
-and 422 provider validation failure. Provider account rate limits apply.
-Back off on 429. A 502 or 504 may leave delivery uncertain. The upstream
-timeout is 10 seconds. Tests mock the provider and need no credentials.
+## Storage and recovery
+
+The server uses Node SQLite. MAILMESH_DB defaults to mailmesh.sqlite relative
+to the process working directory. Set an absolute path on persistent local
+storage and use the same file for all workers on one host. Protect and back
+up this file. Separate hosts or database files cannot coordinate delivery.
+Records retain key and payload hashes, creation time and provider ID indefinitely.
+Monitor disk usage. Never remove the database to clear a single conflict.
+
+A 10-second upstream timeout (504), crash or uncertain failure (502) may
+leave a pending record. Repeating a pending request returns 409
+(idempotency_pending) without sending. Check the provider logs before
+intervening. Stop workers and back up SQLite before manual reconciliation.
+Find the row by the SHA-256 hex digest of the UTF-8 key. Set provider_id
+if accepted, or remove only the pending row after confirming non-acceptance.
+If uncertain, keep the reservation. A new key may cause duplicate delivery.
+
+400 indicates invalid input, 401 invalid local credentials and 503 disabled
+delivery or unavailable storage. Tests use a simulated provider.

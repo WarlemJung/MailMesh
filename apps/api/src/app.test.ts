@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, it, expect, vi, afterEach } from 'vitest';
 import { buildApp } from './app.js';
 import { resend } from './resend.js';
 
@@ -11,8 +14,12 @@ const request = { method: 'POST', url: '/emails', headers, payload } as const;
 
 describe('delivery', () => {
   const transport = vi.fn<typeof fetch>();
-  const app = buildApp('local', resend('private', transport));
-  afterEach(() => { transport.mockReset(); });
+  let app: ReturnType<typeof buildApp>;
+  beforeEach(() => { app = buildApp('local', resend('private', transport)); });
+  afterEach(async () => {
+    await app.close();
+    transport.mockReset();
+  });
 
   it('keeps health available without credentials and disables delivery', async () => {
     const empty = buildApp();
@@ -52,5 +59,55 @@ describe('delivery', () => {
   it('reports timeouts', async () => {
     transport.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
     expect((await app.inject(request)).statusCode).toBe(504);
+  });
+});
+
+describe('persistent delivery records', () => {
+  const transport = vi.fn<typeof fetch>();
+  let dir: string;
+  const instances: ReturnType<typeof buildApp>[] = [];
+  function start() {
+    const instance = buildApp('local', resend('private', transport), join(dir, 'test.sqlite'));
+    instances.push(instance);
+    return instance;
+  }
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'mailmesh-')); });
+  afterEach(async () => {
+    for (const instance of instances.splice(0)) await instance.close();
+    rmSync(dir, { recursive: true });
+    transport.mockReset();
+  });
+
+  it('reserves before dispatch across connections and replays after restart', async () => {
+    const first = start();
+    const second = start();
+    let resolve!: (value: Response) => void;
+    transport.mockReturnValueOnce(new Promise<Response>(done => { resolve = done; }));
+    const sending = first.inject(request).then(response => response.statusCode);
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+    expect((await second.inject(request)).statusCode).toBe(409);
+    resolve(Response.json({ id: 'original' }));
+    expect(await sending).toBe(202);
+    for (const instance of instances.splice(0)) await instance.close();
+    const restarted = start();
+    expect((await restarted.inject(request)).json().providerMessageId).toBe('original');
+    const changed = { ...request, payload: { ...payload, subject: 'changed' } };
+    expect((await restarted.inject(changed)).json().error).toBe('idempotency_conflict');
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('blocks retries after an ambiguous timeout', async () => {
+    transport.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    expect((await start().inject(request)).statusCode).toBe(504);
+    expect((await start().inject(request)).json().error).toBe('idempotency_pending');
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('allows retry after a rate limit rejection', async () => {
+    transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+      .mockResolvedValueOnce(Response.json({ id: 'retry' }));
+    const app = start();
+    expect((await app.inject(request)).statusCode).toBe(429);
+    expect((await app.inject(request)).statusCode).toBe(202);
   });
 });

@@ -1,3 +1,4 @@
+import { openLedger } from './ledger.js';
 import Fastify from 'fastify';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
@@ -19,8 +20,10 @@ const schema = {
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
-export function buildApp(key?: string, provider?: EmailProviderAdapter) {
+export function buildApp(key?: string, provider?: EmailProviderAdapter, dbPath = ':memory:') {
   const app = Fastify({ ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
+  const ledger = openLedger(dbPath);
+  app.addHook('onClose', async () => ledger.close());
   app.get('/health', async () => ({ status: 'ok', service: 'mailmesh-api' }));
   app.post<{ Body: EmailMessage }>('/emails', {
     schema: { body: schema },
@@ -33,11 +36,27 @@ export function buildApp(key?: string, provider?: EmailProviderAdapter) {
       }
     },
   }, async (req, reply) => {
+    let claim;
+    try {
+      claim = ledger.claim(req.body);
+    } catch {
+      return reply.code(503).send({ error: 'storage_unavailable' });
+    }
+    if (claim.state === 'accepted') {
+      return reply.code(202).send({ accepted: true, providerMessageId: claim.id });
+    }
+    if (claim.state !== 'new') {
+      return reply.code(409).send({ error: 'idempotency_' + claim.state });
+    }
     try {
       const result = await provider!.send(req.body);
-      if (result.accepted) return reply.code(202).send(result);
+      if (result.accepted) {
+        claim.accept(result.providerMessageId);
+        return reply.code(202).send(result);
+      }
     } catch (error) {
       if (error instanceof ProviderError && [409, 422, 429].includes(error.status)) {
+        if (error.status !== 409) claim.reject();
         return reply.code(error.status).send({ error: 'provider_rejected_request' });
       }
       if (error instanceof Error && error.name === 'TimeoutError') {
