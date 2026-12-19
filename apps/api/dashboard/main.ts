@@ -1,3 +1,8 @@
+import { createTestSendTracker } from './send-idempotency.js';
+
+const testSend = createTestSendTracker();
+let noticeTimer: number | undefined;
+let testSendBusy = false;
 type Project = { id: string; name: string; active: number };
 type Provider = { id: string; kind: string; priority: number; enabled: number };
 type ProjectKey = { id: string; name: string; revoked: number };
@@ -17,6 +22,8 @@ function notice(message: string, error = false) {
   el.textContent = translations[message] ?? message;
   el.dataset.error = String(error);
   el.hidden = false;
+  if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => { el.hidden = true; }, error ? 10000 : 6500);
 }
 async function json<T>(path: string, init: RequestInit = {}, key = adminKey): Promise<T> {
   const headers = new Headers(init.headers);
@@ -172,6 +179,7 @@ byId('logout').addEventListener('click', () => {
   byId('secret-result').hidden = true;
   byId('generated-key').textContent = '';
   byId<HTMLInputElement>('send-key').value = '';
+  testSend.clear();
   byId<HTMLInputElement>('provider-token').value = '';
   byId('welcome-intro').hidden = false;
   showView('overview');
@@ -182,6 +190,7 @@ byId<HTMLSelectElement>('projects').addEventListener('change', event => {
   byId('secret-result').hidden = true;
   byId('generated-key').textContent = '';
   byId<HTMLInputElement>('send-key').value = '';
+  testSend.clear();
   void execute(loadDetails);
 });
 byId<HTMLFormElement>('new-project').addEventListener('submit', event => {
@@ -231,13 +240,28 @@ byId('copy-key').addEventListener('click', () => {
 });
 byId<HTMLFormElement>('send-test').addEventListener('submit', event => {
   event.preventDefault();
-  void execute(async()=>{
-    const confirmation = window.confirm('Enviar um e-mail real para este destinatário?');
-    if (!confirmation) return;
-    const projectKey = value('send-key');
-    const payload = { from:value('send-from'),to:[value('send-to')],subject:value('send-subject'),
-      text:byId<HTMLTextAreaElement>('send-text').value,idempotencyKey:crypto.randomUUID() };
-    const result = await json<SendResult>('/v1/emails',{method:'POST',body:JSON.stringify(payload)},projectKey);
-    notice(`Mensagem aceita pelo provedor (${result.provider ?? 'não informado'}), ID: ${result.providerMessageId}. A entrega final ainda não foi confirmada.`);
+  if (testSendBusy) return;
+  void execute(async () => {
+    if (!window.confirm('Enviar um e-mail real para este destinatário?')) return;
+    testSendBusy = true;
+    const button = byId<HTMLButtonElement>('send-test-submit');
+    button.disabled = true;
+    button.textContent = 'Enviando…';
+    try {
+      const projectKey = value('send-key');
+      const message = { from: value('send-from'), to: [value('send-to')],
+        subject: value('send-subject'), text: byId<HTMLTextAreaElement>('send-text').value };
+      const idempotencyKey = await testSend.idempotencyKey(selectedProject, projectKey, message);
+      const result = await json<SendResult>('/v1/emails', {
+        method: 'POST', body: JSON.stringify({...message, idempotencyKey}),
+      }, projectKey);
+      testSend.confirmed();
+      notice('Mensagem aceita pelo provedor (' + (result.provider ?? 'não informado') +
+        '), ID: ' + result.providerMessageId + '. A entrega final ainda não foi confirmada.');
+    } finally {
+      testSendBusy = false;
+      button.disabled = false;
+      button.textContent = 'Confirmar e enviar teste';
+    }
   });
 });
