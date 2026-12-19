@@ -49,6 +49,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const onlyAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!bearer(req.headers.authorization, options.adminKey)) return reply.code(401).send({error:'unauthorized'});
   };
+  const scopedKey=(projectId:string,key:string)=>createHash('sha256').update(projectId).update('\\0').update(key).digest('hex');
   app.post<{Body:{name:string}}>('/v1/admin/projects', {
     schema: {body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
   }, async (req, reply) => reply.code(201).send(store.addProject(req.body.name)));
@@ -85,6 +86,139 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     schema:{params:paramsEntity},onRequest:onlyAdmin,
   }, async (req,reply) => store.disableProvider(req.params.projectId,req.params.id)
     ? reply.code(204).send() : reply.code(404).send({error:'not_found'}));
+  const inspectionSchema=object({idempotencyKey:{type:'string',pattern:'^[a-zA-Z0-9._/-]{1,128} {schema:{body:emailSchema}},async (req,reply)=>{
+    const header=req.headers.authorization;
+    if (!header?.startsWith('Bearer ')) return reply.code(401).send({error:'unauthorized'});
+    const project=store.resolveKey(header.slice(7));
+    if (!project) return reply.code(401).send({error:'unauthorized'});
+    let providers;
+    try { providers=store.activeProviders(project.id); }
+    catch { return reply.code(503).send({error:'storage_unavailable'}); }
+    if (!providers.length) return reply.code(503).send({error:'no_provider'});
+    providers = providers.filter(p => breaker.isAvailable(p.id));
+    if (!providers.length) return reply.code(503).send({error:'all_provider_circuits_open'});
+    const key = scopedKey(project.id, req.body.idempotencyKey);
+    let claim;
+    try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily); }
+    catch { return reply.code(503).send({error:'storage_unavailable'}); }
+    if (claim.state==='limited') return reply.header('Retry-After',claim.retry).code(429).send({error:claim.reason});
+    if (claim.state==='accepted') return reply.code(202).send({accepted:true,providerMessageId:claim.id,replayed:true});
+    if (claim.state!=='new') return reply.code(409).send({error:'idempotency_'+claim.state});
+    let safeError='provider_unavailable', retryAfter=60;
+    for(const provider of providers){
+      try {
+        const result=await factory(provider.kind,provider.token).send({...req.body,idempotencyKey:key});
+        if (!result.accepted) return reply.code(502).send({error:'delivery_uncertain'});
+        try { claim.accept(result.providerMessageId); }
+        catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
+        breaker.success(provider.id);
+        return reply.code(202).send({...result,provider:provider.kind});
+      } catch(err){
+        if (err instanceof ProviderError && [400,422].includes(err.status)){
+          try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
+          return reply.code(422).send({error:'provider_validation'});
+        }
+        if (err instanceof ProviderError && [401,403,429].includes(err.status)){
+          breaker.failure(provider.id);
+          safeError=err.status===429?'provider_rate_limit':'provider_configuration';
+          if (err.status===429 && err.retryAfter && /^\d{1,9}$/.test(err.retryAfter))
+            retryAfter=Number(err.retryAfter);
+          continue; // A definitive rejection permits trying the next provider.
+        }
+        breaker.failure(provider.id);
+        // Timeouts, 409 and 5xx may have sent the message; do NOT fall back.
+        if (err instanceof Error && err.name==='TimeoutError')
+          return reply.code(504).send({error:'provider_timeout'});
+        return reply.code(502).send({error:'delivery_uncertain'});
+      }
+    }
+    try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
+    if (safeError==='provider_rate_limit') reply.header('Retry-After',retryAfter);
+    return reply.code(safeError==='provider_rate_limit'?429:502).send({error:safeError});
+  });
+}
+}},['idempotencyKey']);
+  const reconciliationSchema=object({
+    idempotencyKey:{type:'string',pattern:'^[a-zA-Z0-9._/-]{1,128} {schema:{body:emailSchema}},async (req,reply)=>{
+    const header=req.headers.authorization;
+    if (!header?.startsWith('Bearer ')) return reply.code(401).send({error:'unauthorized'});
+    const project=store.resolveKey(header.slice(7));
+    if (!project) return reply.code(401).send({error:'unauthorized'});
+    let providers;
+    try { providers=store.activeProviders(project.id); }
+    catch { return reply.code(503).send({error:'storage_unavailable'}); }
+    if (!providers.length) return reply.code(503).send({error:'no_provider'});
+    providers = providers.filter(p => breaker.isAvailable(p.id));
+    if (!providers.length) return reply.code(503).send({error:'all_provider_circuits_open'});
+    const key = createHash('sha256').update(project.id).update('\0').update(req.body.idempotencyKey).digest('hex');
+    let claim;
+    try { claim=ledger.claim({...req.body,idempotencyKey:key},perMinute,daily); }
+    catch { return reply.code(503).send({error:'storage_unavailable'}); }
+    if (claim.state==='limited') return reply.header('Retry-After',claim.retry).code(429).send({error:claim.reason});
+    if (claim.state==='accepted') return reply.code(202).send({accepted:true,providerMessageId:claim.id,replayed:true});
+    if (claim.state!=='new') return reply.code(409).send({error:'idempotency_'+claim.state});
+    let safeError='provider_unavailable', retryAfter=60;
+    for(const provider of providers){
+      try {
+        const result=await factory(provider.kind,provider.token).send({...req.body,idempotencyKey:key});
+        if (!result.accepted) return reply.code(502).send({error:'delivery_uncertain'});
+        try { claim.accept(result.providerMessageId); }
+        catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
+        breaker.success(provider.id);
+        return reply.code(202).send({...result,provider:provider.kind});
+      } catch(err){
+        if (err instanceof ProviderError && [400,422].includes(err.status)){
+          try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
+          return reply.code(422).send({error:'provider_validation'});
+        }
+        if (err instanceof ProviderError && [401,403,429].includes(err.status)){
+          breaker.failure(provider.id);
+          safeError=err.status===429?'provider_rate_limit':'provider_configuration';
+          if (err.status===429 && err.retryAfter && /^\d{1,9}$/.test(err.retryAfter))
+            retryAfter=Number(err.retryAfter);
+          continue; // A definitive rejection permits trying the next provider.
+        }
+        breaker.failure(provider.id);
+        // Timeouts, 409 and 5xx may have sent the message; do NOT fall back.
+        if (err instanceof Error && err.name==='TimeoutError')
+          return reply.code(504).send({error:'provider_timeout'});
+        return reply.code(502).send({error:'delivery_uncertain'});
+      }
+    }
+    try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
+    if (safeError==='provider_rate_limit') reply.header('Retry-After',retryAfter);
+    return reply.code(safeError==='provider_rate_limit'?429:502).send({error:safeError});
+  });
+}
+},
+    decision:{type:'string',enum:['accepted','not_accepted']},
+    providerMessageId:{type:'string',minLength:1,maxLength:512},
+    confirmation:{type:'string',const:'I_HAVE_CHECKED_PROVIDER_RECORDS'},
+  },['idempotencyKey','decision','confirmation']);
+  app.post<{Params:{projectId:string};Body:{idempotencyKey:string}}>('/v1/admin/projects/:projectId/deliveries/inspect',{
+    schema:{params:paramsProject,body:inspectionSchema},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    try {
+      const status=ledger.inspect(scopedKey(req.params.projectId,req.body.idempotencyKey));
+      return status?reply.send(status):reply.code(404).send({error:'not_found'});
+    } catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.post<{Params:{projectId:string};Body:{idempotencyKey:string;decision:'accepted'|'not_accepted';providerMessageId?:string;confirmation:string}}>('/v1/admin/projects/:projectId/deliveries/reconcile',{
+    schema:{params:paramsProject,body:reconciliationSchema},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    const {decision,providerMessageId,idempotencyKey}=req.body;
+    if(decision==='accepted'&&!providerMessageId) return reply.code(400).send({error:'provider_message_id_required'});
+    try {
+      const changed=ledger.reconcilePending(req.params.projectId,scopedKey(req.params.projectId,idempotencyKey),decision,providerMessageId);
+      return changed?reply.send({reconciled:true,decision}):reply.code(409).send({error:'not_pending'});
+    } catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/deliveries/reconciliations',{
+    schema:{params:paramsProject},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    try {return {reconciliations:ledger.reconciliations(req.params.projectId)};}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
   app.post<{Body:EmailMessage}>('/v1/emails', {schema:{body:emailSchema}},async (req,reply)=>{
     const header=req.headers.authorization;
     if (!header?.startsWith('Bearer ')) return reply.code(401).send({error:'unauthorized'});
