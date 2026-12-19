@@ -1,7 +1,7 @@
-import { buildApp } from './app.js';
+import { buildApp } from './http/app.js';
 import { resend } from './resend.js';
-import { attachManagedRoutes } from './managed.js';
-import { registerDashboard } from './dashboard.js';
+import { attachManagedRoutes } from './http/managed.js';
+import { registerDashboard } from './http/dashboard-routes.js';
 
 const token = process.env.RESEND_API_KEY?.trim();
 const db = process.env.MAILMESH_DB?.trim() || 'mailmesh.sqlite';
