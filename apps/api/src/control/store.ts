@@ -83,6 +83,12 @@ export function openControl(path: string, masterKey: Buffer) {
       return db.prepare(`SELECT id,kind,priority,enabled,created_at FROM providers
         WHERE project_id=? ORDER BY priority,id`).all(projectId);
     },
+    updateProviderPriority(projectId: string, id: string, priority: number) {
+      const row = db.prepare('UPDATE providers SET priority=? WHERE project_id=? AND id=? AND enabled=1 ' +
+        'AND EXISTS (SELECT 1 FROM projects WHERE projects.id=providers.project_id AND active=1) ' +
+        'RETURNING id,kind,priority,enabled').get(priority, projectId, id);
+      return row ? {id:str(row.id),kind:str(row.kind),priority:Number(row.priority),enabled:Number(row.enabled)} : null;
+    },
     disableProvider(projectId: string, id: string) {
       return db.prepare('UPDATE providers SET enabled=0 WHERE project_id=? AND id=? AND enabled=1').run(projectId, id).changes === 1;
     },

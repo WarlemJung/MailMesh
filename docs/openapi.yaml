@@ -139,3 +139,27 @@ paths:
                 token: {type: string, minLength: 8, maxLength: 2000}
       responses:
         '201': {description: Provider added and credential encrypted}
+
+  /v1/admin/projects/{projectId}/providers/{id}:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    patch:
+      operationId: updateProviderPriority
+      summary: Update provider priority without rotating its secret
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [priority]
+              properties:
+                priority: {type: integer, minimum: 0, maximum: 10000}
+      responses:
+        '200': {description: Updated provider metadata without the token}
+        '400': {description: Invalid priority}
+        '401': {description: Unauthorized}
+        '404': {description: Provider missing, disabled or owned by a different project}
