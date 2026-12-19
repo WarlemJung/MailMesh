@@ -4,7 +4,17 @@
 
 Supports a legacy single-provider Resend endpoint `POST /emails` and an opt-in managed API `POST /v1/emails` with project-scoped keys, AES-256-GCM-encrypted provider secrets and deterministic Resend/Brevo routing.
 
-Start: `corepack enable && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test`.
+Start (cross-platform, without requiring `pnpm` in `PATH`):
+
+```sh
+corepack pnpm install --frozen-lockfile
+corepack pnpm typecheck
+corepack pnpm test
+corepack pnpm dashboard:typecheck
+corepack pnpm dashboard:build
+```
+
+The root `test` and `typecheck` scripts invoke `corepack pnpm -r`, so they also work on Windows when the Corepack shim has not been enabled. On an environment with writable Node.js install directory, `corepack enable` optionally enables the `pnpm` command directly.
 
 **Documentation:** [Managed API](docs/managed-api.md), [Source architecture](docs/source-architecture.md). A `202` response is provider acceptance, not inbox delivery. **Not production ready.** Never store production secrets in Git.
 

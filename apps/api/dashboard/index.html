@@ -24,7 +24,7 @@
         <div><p class="eyebrow">WORKSPACE</p><h2 id="active-project-name">Escolha um projeto</h2><p class="muted">Configure uma etapa por vez. Cada projeto tem suas próprias credenciais.</p></div>
         <div class="project-switch"><label for="projects">Projeto ativo</label><select id="projects" aria-label="Selecionar projeto" disabled></select></div>
       </div>
-      <p class="nav-scroll-hint" aria-hidden="true">Deslize para ver todas as etapas →</p>
+      <p id="nav-scroll-hint" class="nav-scroll-hint" aria-hidden="true" hidden>Deslize para ver todas as etapas →</p>
       <nav class="workspace-nav" aria-label="Etapas de configuração">
         <button type="button" class="nav-step active" data-view-target="overview" aria-pressed="true" aria-controls="view-overview">Visão geral</button>
         <button type="button" class="nav-step" data-view-target="providers" aria-pressed="false" aria-controls="view-providers" disabled>1 · Provedores</button>
@@ -33,7 +33,7 @@
       </nav>
       <section id="view-overview" data-view="overview" class="view">
         <div class="view-title"><div><p class="eyebrow">VISÃO GERAL</p><h2>Comece por um projeto</h2><p>Adicione um provedor, gere uma chave exclusiva e depois teste uma mensagem.</p></div></div>
-        <div class="summary"><div class="summary-item"><strong id="projects-count">0</strong><span>Projetos</span></div><div class="summary-item"><strong id="providers-count">0</strong><span id="providers-count-label">Provedores ativos</span></div><div class="summary-item"><strong id="keys-count">0</strong><span id="keys-count-label">Chaves ativas</span></div></div>
+        <div class="summary"><div class="summary-item"><strong id="projects-count">0</strong><span id="projects-count-label">Projetos</span></div><div class="summary-item"><strong id="providers-count">0</strong><span id="providers-count-label">Provedores ativos</span></div><div class="summary-item"><strong id="keys-count">0</strong><span id="keys-count-label">Chaves ativas</span></div></div>
       <section class="card project-card">
         <div class="section-heading"><div><h2>Projetos</h2><p class="muted">Crie um projeto para cada aplicação. Depois siga as etapas no topo.</p></div></div>
         <div class="columns">
