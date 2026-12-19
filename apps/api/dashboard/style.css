@@ -76,3 +76,34 @@ code{color:#aecbff}.notice{position:sticky;bottom:18px;border-radius:12px;backgr
 .archived-list{display:grid;gap:6px;padding-top:14px}
 .archived-list p{margin:0;padding:10px 12px;border:1px solid #344660;border-radius:9px;color:#a9bddc;font-size:13px}
 @media(max-width:560px){.project-rename-form{display:grid}.project-rename-form>div{min-width:0}.project-danger-zone button{width:100%}}
+
+/* WCAG AA + compact mobile: supplementary overrides verified by CI color tests. */
+button:not(.ghost):not(.nav-step){background:#355baf;color:#fff;border-color:#466cc0}
+button:not(.ghost):not(.nav-step):hover:not(:disabled){background:#2b4f9d;filter:none}
+button{min-height:44px}
+.disclosure summary,.archived-projects summary{min-height:44px;display:flex;align-items:center}
+.disclosure summary:focus-visible,.archived-projects summary:focus-visible{outline:2px solid #b9d0ff;outline-offset:3px;border-radius:6px}
+.panels>.card{max-width:none}
+.provider-record .priority-editor{align-items:stretch}
+.provider-record .priority-editor button{min-width:0;min-height:44px;white-space:normal;overflow-wrap:break-word}
+.provider-record .priority-editor input{min-height:44px}
+.nav-scroll-hint{display:none;margin:10px 0 0;color:#b5c6e2;font-size:12px}
+@media(max-width:600px){
+  .nav-scroll-hint{display:block}
+  .workspace-nav{margin-bottom:21px}
+  .project-card .inline-form{flex-direction:column;align-items:stretch}
+  .project-card .inline-form input,.project-card .inline-form button{width:100%;min-width:0}
+  .provider-record{flex-direction:column;align-items:stretch}
+  .provider-record .priority-toggle,.provider-record>button{width:100%;margin:0}
+  .provider-record .priority-editor{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+  .provider-record .priority-editor input,.provider-record .priority-editor button{width:100%;max-width:100%;flex:auto}
+}
+@media(max-width:480px){
+  .topbar{gap:8px;flex-wrap:nowrap}
+  .topbar-actions .pill{display:none}
+  .topbar-actions{flex-shrink:0}
+  .topbar-actions .ghost{min-width:76px;white-space:normal;padding-inline:9px}
+  .brand{min-width:0;gap:8px}
+  .brand small{font-size:11px;overflow-wrap:anywhere}
+  .brand-logo{width:38px;height:38px;flex-shrink:0}
+}

@@ -19,7 +19,24 @@ const byId = <T extends HTMLElement>(name: string): T => {
 const value = (name: string) => byId<HTMLInputElement>(name).value;
 function notice(message: string, error = false) {
   const el = byId<HTMLParagraphElement>('notice');
-  const translations: Record<string,string> = { unauthorized: 'Chave inválida ou acesso não autorizado.', no_provider: 'Este projeto não possui provedor ativo.', provider_configuration: 'Credencial do provedor rejeitada. Confira o token e o remetente verificado.', provider_rate_limit: 'O provedor atingiu o limite de envio.', all_provider_circuits_open: 'Os provedores estão temporariamente indisponíveis.', idempotency_pending: 'Envio pendente: verifique o provedor antes de tentar novamente.' };
+  const translations: Record<string,string> = {
+    unauthorized:'Chave inválida ou acesso não autorizado.',
+    auth_rate_limited:'Muitas tentativas de acesso. Tente novamente após o intervalo indicado.',
+    no_provider:'Este projeto não possui provedor ativo.',
+    provider_configuration:'Credencial do provedor rejeitada. Confira o token e o remetente verificado.',
+    provider_rate_limit:'O provedor atingiu o limite de envio.',
+    provider_timeout:'Tempo de resposta do provedor excedido. Verifique o estado antes de repetir.',
+    provider_validation:'O provedor rejeitou os dados da mensagem.',
+    delivery_uncertain:'Resultado incerto: consulte o histórico do provedor antes de reenviar.',
+    delivery_state_unconfirmed:'O aceite ocorreu, mas não foi possível confirmar o registro local.',
+    all_provider_circuits_open:'Os provedores estão temporariamente indisponíveis.',
+    idempotency_pending:'Envio pendente: verifique o provedor antes de tentar novamente.',
+    idempotency_conflict:'Esta chave de idempotência já foi usada com outra mensagem.',
+    rate_limit:'Limite de mensagens por minuto atingido.',
+    daily_quota:'Cota diária de destinatários atingida.',
+    storage_unavailable:'Armazenamento indisponível. Verifique o serviço.',
+    not_found:'Registro não encontrado ou indisponível.',
+  };
   el.textContent = translations[message] ?? message;
   el.dataset.error = String(error);
   el.hidden = false;
@@ -140,6 +157,7 @@ function makeProviderRow(p: Provider, peers: Provider[], projectId: string): HTM
   edit.disabled = !p.enabled;
   edit.setAttribute('aria-label','Editar prioridade de ' + p.kind.toUpperCase());
   const editor = document.createElement('form');
+  editor.id = 'priority-editor-' + p.id;
   editor.className = 'priority-editor';
   editor.hidden = true;
   const inputId = 'priority-edit-' + p.id;
@@ -158,7 +176,7 @@ function makeProviderRow(p: Provider, peers: Provider[], projectId: string): HTM
   cancel.type = 'button'; cancel.className = 'ghost'; cancel.textContent = 'Cancelar';
   cancel.addEventListener('click', () => {editor.hidden = true; edit.setAttribute('aria-expanded','false');});
   edit.setAttribute('aria-expanded','false');
-  edit.setAttribute('aria-controls', inputId);
+  edit.setAttribute('aria-controls', editor.id);
   edit.addEventListener('click', () => {
     editor.hidden = !editor.hidden;
     edit.setAttribute('aria-expanded', String(!editor.hidden));
@@ -236,7 +254,11 @@ async function loadDetails() {
     byId<HTMLDetailsElement>('key-setup').open = true;
   }
   byId('providers-count').textContent = String(providerData.providers.filter(p=>p.enabled).length);
-  byId('keys-count').textContent = String(keyData.keys.filter(k=>!k.revoked).length);
+  const activeKeys = keyData.keys.filter(k=>!k.revoked).length;
+  byId('keys-count').textContent = String(activeKeys);
+  byId('keys-count-label').textContent = activeKeys===1 ? 'Chave ativa' : 'Chaves ativas';
+  const activeProviders = providerData.providers.filter(p=>p.enabled).length;
+  byId('providers-count-label').textContent = activeProviders===1 ? 'Provedor ativo' : 'Provedores ativos';
 }
 async function execute(fn: () => Promise<void>): Promise<void> {
   try { await fn(); } catch (err) { notice(err instanceof Error ? err.message : 'Unexpected error', true); }
@@ -275,6 +297,8 @@ byId('logout').addEventListener('click', () => {
   byId<HTMLSelectElement>('projects').replaceChildren();
   byId('active-project-name').textContent = 'Escolha um projeto';
   for(const id of ['projects-count','providers-count','keys-count','archived-count']) byId(id).textContent = '0';
+  byId('keys-count-label').textContent = 'Chaves ativas';
+  byId('providers-count-label').textContent = 'Provedores ativos';
   byId('project-management').hidden = true;
   byId('archived-projects').hidden = true;
   byId('provider-tie-warning').hidden = true;
