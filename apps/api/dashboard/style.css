@@ -50,3 +50,14 @@ code{color:#aecbff}.notice{position:sticky;bottom:18px;border-radius:12px;backgr
 @media(min-width:700px){.workspace-heading{flex-direction:row;align-items:flex-end;justify-content:space-between;padding:35px 0 20px}.project-switch{width:min(320px,100%)}.guide-steps{grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}.project-card .columns{grid-template-columns:1fr}}
 @media(max-width:560px){.summary-item{padding:11px 9px}.summary-item strong{font-size:24px}.summary-item span{font-size:11px}.summary-item{min-width:0}.record{flex-wrap:wrap}.record button{flex:none}.workspace-nav{margin-right:-16px;padding-right:16px}.intro{margin-top:28px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* Routing controls — accessible inline priority editing */
+.provider-record{flex-wrap:wrap;gap:10px}
+.provider-record .priority-toggle{margin-left:auto}
+.provider-record .priority-editor{width:100%;flex-basis:100%;display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:13px 0 0;border-top:1px solid #344566}
+.provider-record .priority-editor label{width:100%;margin:0}
+.provider-record .priority-editor input{width:135px;max-width:100%}
+.provider-record .priority-editor button{min-width:120px}
+.priority-warning{color:#f8dcae;border:1px solid #8d653b;background:#3a2b20;padding:13px;border-radius:10px;font-size:13px;line-height:1.5;margin:-3px 0 20px}
+.field-help{display:block;color:#a9bedc;font-size:12px;margin-top:6px}
+@media(max-width:560px){.provider-record .priority-toggle{margin-left:0}.provider-record .priority-editor input{width:100%}.provider-record .priority-editor button{flex:1}}

@@ -10,6 +10,7 @@ type SendResult = { accepted: boolean; provider?: string; providerMessageId: str
 let adminKey = '';
 let projects: Project[] = [];
 let selectedProject = '';
+let currentProviders: Provider[] = [];
 const byId = <T extends HTMLElement>(name: string): T => {
   const el = document.getElementById(name);
   if (!el) throw new Error('Missing UI element: ' + name);
@@ -99,8 +100,76 @@ async function loadProjects() {
   byId('projects-count').textContent = String(projects.length);
   byId('project-panels').hidden = !selectedProject;
   if (selectedProject) await loadDetails();
-  else {byId('providers-count').textContent = '0'; byId('keys-count').textContent = '0';}
+  else { currentProviders = []; byId('providers-count').textContent = '0'; byId('keys-count').textContent = '0'; }
   showView(activeView);
+}
+function makeProviderRow(p: Provider, peers: Provider[], projectId: string): HTMLElement {
+  const row = record(p.kind.toUpperCase(),
+    'Prioridade: ' + p.priority + ' • ' + (p.enabled ? 'Ativo' : 'Desativado'),
+    p.enabled ? 'Desativar' : 'Desativado', () => {
+      if (!p.enabled || !window.confirm('Desativar este provedor? Novos envios deixarão de utilizá-lo.')) return;
+      void execute(async () => {
+        await json('/v1/admin/projects/' + projectId + '/providers/' + encodeURIComponent(p.id), {method:'DELETE'});
+        await loadDetails();
+        notice('Provedor desativado.');
+      });
+    }, !p.enabled);
+  row.classList.add('provider-record');
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'ghost priority-toggle';
+  edit.textContent = 'Editar prioridade';
+  edit.disabled = !p.enabled;
+  edit.setAttribute('aria-label','Editar prioridade de ' + p.kind.toUpperCase());
+  const editor = document.createElement('form');
+  editor.className = 'priority-editor';
+  editor.hidden = true;
+  const inputId = 'priority-edit-' + p.id;
+  const labelElement = document.createElement('label');
+  labelElement.htmlFor = inputId;
+  labelElement.textContent = 'Nova prioridade (0–10000)';
+  const inputElement = document.createElement('input');
+  inputElement.id = inputId;
+  inputElement.type = 'number';
+  inputElement.min = '0'; inputElement.max = '10000'; inputElement.step = '1';
+  inputElement.required = true;
+  inputElement.value = String(p.priority);
+  const save = document.createElement('button');
+  save.type = 'submit'; save.textContent = 'Salvar prioridade';
+  const cancel = document.createElement('button');
+  cancel.type = 'button'; cancel.className = 'ghost'; cancel.textContent = 'Cancelar';
+  cancel.addEventListener('click', () => {editor.hidden = true; edit.setAttribute('aria-expanded','false');});
+  edit.setAttribute('aria-expanded','false');
+  edit.setAttribute('aria-controls', inputId);
+  edit.addEventListener('click', () => {
+    editor.hidden = !editor.hidden;
+    edit.setAttribute('aria-expanded', String(!editor.hidden));
+    if (!editor.hidden) inputElement.focus();
+  });
+  editor.append(labelElement,inputElement,save,cancel);
+  editor.addEventListener('submit', event => {
+    event.preventDefault();
+    const priority = Number(inputElement.value);
+    if (!Number.isSafeInteger(priority) || priority < 0 || priority > 10000) {
+      notice('A prioridade deve ser um inteiro entre 0 e 10000.',true); return;
+    }
+    if (peers.some(other=>other.enabled && other.id!==p.id && other.priority===priority) &&
+        !window.confirm('Já existe um provedor ativo com essa prioridade. O empate será resolvido pelo UUID, não pela ordem visual. Continuar?')) return;
+    void execute(async () => {
+      if (selectedProject !== decodeURIComponent(projectId)) return;
+      save.disabled = true;
+      try {
+        await json('/v1/admin/projects/' + projectId + '/providers/' + encodeURIComponent(p.id),
+          {method:'PATCH',body:JSON.stringify({priority})});
+        await loadDetails();
+        notice('Prioridade atualizada. A nova ordem vale para os próximos envios.');
+      } finally {save.disabled = false;}
+    });
+  });
+  const destructive = row.lastElementChild;
+  if (destructive) row.insertBefore(edit, destructive);
+  row.appendChild(editor);
+  return row;
 }
 async function loadDetails() {
   if (!selectedProject) return;
@@ -113,17 +182,17 @@ async function loadDetails() {
   if (selectedProject !== expectedProject) return;
   const providers = byId('providers-list');
   providers.replaceChildren();
-  for (const p of providerData.providers) {
-    providers.appendChild(record(p.kind.toUpperCase(), `Prioridade: ${p.priority} • ${p.enabled ? 'Ativo' : 'Desativado'}`,
-      p.enabled ? 'Desativar' : 'Desativado', () => {
-        if (!p.enabled || !window.confirm('Desativar este provedor? Novos envios deixarão de utilizá-lo.')) return;
-        void execute(async () => {
-          await json(`/v1/admin/projects/${projectId}/providers/${encodeURIComponent(p.id)}`,{method:'DELETE'});
-          await loadDetails();
-          notice('Provedor desativado.');
-        });
-      }, !p.enabled));
-  }
+  currentProviders = providerData.providers;
+  for (const p of currentProviders) providers.appendChild(makeProviderRow(p,currentProviders,projectId));
+  const enabled = currentProviders.filter(p=>p.enabled);
+  const maximum = enabled.reduce((n,p)=>Math.max(n,p.priority),-1);
+  const suggested = Math.min(10000,maximum+1);
+  byId<HTMLInputElement>('provider-priority').value = String(suggested);
+  byId('provider-priority-hint').textContent = 'Sugestão: ' + suggested + ' (após os provedores ativos).';
+  const duplicates = enabled.filter((p,i)=>enabled.some((other,j)=>j!==i && other.priority===p.priority));
+  const warning = byId('provider-tie-warning');
+  warning.hidden = duplicates.length===0;
+  warning.textContent = duplicates.length ? 'Atenção: provedores ativos compartilham prioridade. O desempate usa o UUID, e não a ordem de cadastro. Edite a prioridade para definir o roteamento.' : '';
   if (!providerData.providers.length) {
     const empty = label('Nenhum provedor cadastrado. Abra “Adicionar provedor” para começar.');
     empty.className = 'empty-list';
@@ -172,7 +241,7 @@ byId<HTMLFormElement>('login-form').addEventListener('submit', event => {
   });
 });
 byId('logout').addEventListener('click', () => {
-  adminKey = ''; selectedProject = ''; projects = [];
+  adminKey = ''; selectedProject = ''; projects = []; currentProviders = [];
   byId('gate').hidden = false;
   byId('app').hidden = true;
   byId('logout').hidden = true;
@@ -208,6 +277,9 @@ byId<HTMLFormElement>('new-provider').addEventListener('submit', event => {
   event.preventDefault();
   void execute(async()=>{
     const token = value('provider-token');
+    const requestedPriority = Number(value('provider-priority'));
+    if (currentProviders.some(p=>p.enabled && p.priority===requestedPriority) &&
+        !window.confirm('Já existe um provedor ativo com esta prioridade. O desempate usa UUID. Continuar?')) return;
     await json(`/v1/admin/projects/${encodeURIComponent(selectedProject)}/providers`,{
       method:'POST',
       body:JSON.stringify({kind:value('provider-type'),priority:Number(value('provider-priority')),token}),
