@@ -8,7 +8,7 @@ import { ProviderError } from '@mailmesh/core';
 import { brevo } from '@mailmesh/adapter-brevo';
 import { CircuitBreaker } from '../resilience/circuit.js';
 
-const nameSchema = { type: 'string', minLength: 1, maxLength: 100 };
+const nameSchema = { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' };
 const uuidSchema = { type: 'string', format: 'uuid' };
 const paramsProject = { type: 'object', required: ['projectId'], properties: { projectId: uuidSchema } };
 const paramsEntity = { type: 'object', required: ['projectId', 'id'],
@@ -57,12 +57,12 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const scopedKey=(projectId:string,key:string)=>createHash('sha256').update(projectId).update('\0').update(key).digest('hex');
   app.post<{Body:{name:string}}>('/v1/admin/projects', {
     schema: {body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
-  }, async (req, reply) => reply.code(201).send(store.addProject(req.body.name)));
+  }, async (req, reply) => reply.code(201).send(store.addProject(req.body.name.trim())));
   app.get('/v1/admin/projects', {onRequest:onlyAdmin}, async () => ({projects:store.projects()}));
   app.patch<{Params:{projectId:string};Body:{name:string}}>('/v1/admin/projects/:projectId',{
     schema:{params:paramsProject,body:object({name:nameSchema},['name'])},onRequest:onlyAdmin,
   },async(req,reply)=>{
-    const changed=store.renameProject(req.params.projectId,req.body.name);
+    const changed=store.renameProject(req.params.projectId,req.body.name.trim());
     return changed ? reply.send(changed) : reply.code(404).send({error:'not_found'});
   });
   app.delete<{Params:{projectId:string}}>('/v1/admin/projects/:projectId',{
@@ -73,7 +73,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   app.post<{Params:{projectId:string};Body:{name:string}}>('/v1/admin/projects/:projectId/keys', {
     schema: {params:paramsProject,body:object({name:nameSchema},['name'])}, onRequest:onlyAdmin,
   }, async (req,reply) => {
-    const result = store.issueKey(req.params.projectId,req.body.name);
+    const result = store.issueKey(req.params.projectId,req.body.name.trim());
     return result ? reply.code(201).send(result) : reply.code(404).send({error:'not_found'});
   });
   app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/keys', {

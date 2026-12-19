@@ -207,6 +207,23 @@ describe('managed control plane',()=>{
     const retained=(await app.inject({url:path+'/providers',headers:adminHeaders})).json().providers as Array<{id:string}>;
     expect(retained.some(p=>p.id===provider.id)).toBe(true);
   });
+  it('rejects blank names, trims project names and preserves the selected project identity',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'no-send'})}));
+    const create=(name:string)=>app.inject({method:'POST',url:'/v1/admin/projects',headers:adminHeaders,payload:{name}});
+    expect((await create('   ')).statusCode).toBe(400);
+    expect((await create('\t \n')).statusCode).toBe(400);
+    const created=await create('  Project Alpha  ');
+    expect(created.statusCode).toBe(201);
+    expect(created.json().name).toBe('Project Alpha');
+    const id=created.json().id as string;
+    const rename=(name:string)=>app.inject({method:'PATCH',url:'/v1/admin/projects/'+id,headers:adminHeaders,payload:{name}});
+    expect((await rename('    ')).statusCode).toBe(400);
+    expect((await rename('  Project Beta   ')).json()).toMatchObject({id,name:'Project Beta'});
+    const all=(await app.inject({url:'/v1/admin/projects',headers:adminHeaders})).json().projects as Array<{id:string;name:string}>;
+    expect(all.find(p=>p.id===id)?.name).toBe('Project Beta');
+    const key=await issueKey(app,id);
+    expect(key.token.startsWith('mm_')).toBe(true);
+  });
   it('uses Brevo after a definitive Resend 429',async()=>{
     const calls:string[]=[];
     const {app}=setup((kind)=>({id:kind,send:async()=>{

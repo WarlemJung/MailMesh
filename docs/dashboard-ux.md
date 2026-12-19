@@ -48,3 +48,7 @@ No painel **Provedores**, o administrador pode editar a prioridade de um provedo
 ## Gerenciamento de projetos
 
 No painel **Visão geral**, o projeto ativo pode ser renomeado pelo endpoint administrativo PATCH sem invalidar suas chaves. A opção **Desativar projeto** solicita que o administrador digite exatamente o nome do projeto e avisa que não há reativação disponível no painel. A desativação invalida imediatamente todas as chaves desse projeto, enquanto credenciais criptografadas, histórico e auditoria continuam no SQLite. Projetos inativos deixam de aparecer no seletor de projetos utilizáveis e são mostrados apenas em uma seção de consulta; o total da visão geral conta somente projetos ativos.
+
+## Regressões corrigidas na homologação P0
+
+Trocar o projeto ativo agora sincroniza imediatamente o título, campo de renomeação e controles de projeto, evitando alteração no projeto errado. Nomes são normalizados com `trim()` e entradas apenas com whitespace são rejeitadas pelo schema no backend tanto na criação quanto na renomeação; o frontend valida antes de enviar.
