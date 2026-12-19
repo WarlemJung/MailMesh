@@ -1,0 +1,31 @@
+# MailMesh architecture
+
+## Current execution
+
+A project backend calls the Fastify managed API with a project-scoped Bearer key. The server uses a keyed digest to resolve the project, validates payloads, reserves the idempotency key in local SQLite and chooses a provider by priority and circuit-breaker health. It calls the Resend or Brevo adapter and persists the message ID only after provider acceptance.
+
+The administrator uses the mobile-first Vite/TypeScript console on /dashboard and the protected /v1/admin routes. API keys are revocable. Provider credentials are encrypted with AES-256-GCM in local SQLite.
+
+## Components
+
+- packages/core: provider interface, routing helper and server-side SDK.
+- apps/api/src/control.ts: project registry, API key digests and encrypted provider credentials.
+- apps/api/src/managed.ts: managed routes, authentication, routing, safe failover and validation.
+- apps/api/src/ledger.ts: local idempotency, quotas and recovery audit.
+- apps/api/src/resend.ts and brevo.ts: provider transports.
+- apps/api/dashboard: responsive control panel, compiled by Vite.
+- Dockerfile and compose.yaml: single-host self-hosted installation.
+
+## Delivery semantics
+
+HTTP 202 means upstream provider acceptance, not final delivery. A request with the same idempotency key and payload within a project replays its accepted response. A changed payload conflicts.
+
+Only definite upstream rejection may trigger another provider. Network timeouts, upstream 5xx, invalid provider responses and process crashes can leave a pending reservation, intentionally blocking new sends until investigated.
+
+Reconciliation requires an administrator to inspect the provider records and explicitly confirm whether the provider accepted the message. Decisions are written to an audit table.
+
+## Important current limitations
+
+The implementation is designed for one host sharing a persistent SQLite ledger. It has no distributed queue, PostgreSQL storage, tenant-specific quota policies, webhook-based final-delivery tracking, automatic key rotation or full disaster-recovery automation.
+
+The roadmap for distributed deployments includes PostgreSQL, a durable Redis/BullMQ queue with transactional outbox, delivery webhooks, key rotation, tenant rate budgets, observability, load tests and operational runbooks. These are not implemented yet.
