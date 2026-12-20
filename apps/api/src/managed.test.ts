@@ -292,6 +292,22 @@ describe('managed control plane',()=>{
     expect(response.statusCode).toBe(429);
     expect(Number(response.headers['retry-after'])).toBe(5);
   });
+  it('advertises immediate retry when an earlier cooldown expires during a slower fallback',async()=>{
+    const now=Date.now();
+    const clock=vi.spyOn(Date,'now').mockReturnValue(now);
+    try{
+      const {app}=setup(kind=>({id:kind,send:async()=>{
+        if(kind==='resend')throw new ProviderError(429,'5');
+        clock.mockReturnValue(now+6000);throw new ProviderError(429,'120');
+      }}));
+      const id=await project(app),key=await issueKey(app,id);
+      await addProvider(app,id,'resend',0,'resend-token');
+      await addProvider(app,id,'brevo',1,'brevo-token');
+      const response=await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:sender});
+      expect(response.statusCode).toBe(429);
+      expect(Number(response.headers['retry-after'])).toBe(1);
+    }finally{clock.mockRestore();}
+  });
   it('does not advertise early retry when the first account has exhausted local quota',async()=>{
     const {app}=setup(kind=>({id:kind,send:async()=>{throw new ProviderError(429,kind==='resend'?'5':'120');}}));
     const id=await project(app),key=await issueKey(app,id);

@@ -252,8 +252,9 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     if (!providers.length) return reply.code(503).send({error:'no_provider'});
     const retrySeconds=(candidates:ProviderConfig[])=>{
       const waits=candidates.map(p=>Math.max(accountCooldown.retryAfter(p.accountId),breaker.retryAfter(p.id),ledger.accountRetry(p,recipientCount(message))));
-      const positive=waits.filter(n=>n>0);
-      return positive.length?Math.min(...positive):60;
+      // A cooldown may have expired while awaiting another upstream response.
+      // A now-eligible account should not inherit the slower account's wait.
+      return waits.length?Math.max(1,Math.min(...waits)):60;
     };
     const allProviders=providers;
     providers = providers.filter(p => breaker.isAvailable(p.id) && accountCooldown.isAvailable(p.accountId));

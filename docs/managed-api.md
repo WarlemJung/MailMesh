@@ -109,7 +109,7 @@ Admin routes and `POST /v1/emails` use separate, per-process, per-source-IP auth
 
 ### Mixed provider rejection and ambiguous adapter result
 
-When all attempted providers definitively reject, an upstream `429` takes precedence over a later `401/403`: MailMesh returns `429 provider_rate_limit` with the earliest positive `Retry-After` among candidate accounts, taking the maximum of cooldown, binding breaker and local quota resets for each candidate. Definitive authentication rejections are excluded from this request's retry estimate. A rate-limit response cools down the shared account rather than tripping the binding's failure breaker. An adapter returning `accepted:false` is handled as uncertain: increment its circuit failure count, retain the pending claim and do not retry/fallback automatically.
+When all attempted providers definitively reject, an upstream `429` takes precedence over a later `401/403`: MailMesh returns `429 provider_rate_limit` with the earliest `Retry-After` (at least one second) among candidate accounts, taking the maximum of cooldown, binding breaker and local quota resets for each candidate. Definitive authentication rejections are excluded from this request's retry estimate. A rate-limit response cools down the shared account rather than tripping the binding's failure breaker. An adapter returning `accepted:false` is handled as uncertain: increment its circuit failure count, retain the pending claim and do not retry/fallback automatically.
 
 ### Limpeza de circuitos em desativação administrativa
 

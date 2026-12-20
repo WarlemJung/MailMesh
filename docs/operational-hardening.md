@@ -8,7 +8,7 @@ Scope: managed TypeScript API, SQLite ledger and queue, Resend and Brevo adapter
 | BUG-01 | Brevo `invalid_email` maps to failed; unknown authenticated events counted without recording raw values. | Webhook mapping, deduplication and metrics |
 | BUG-02 | Reconciliation atomically updates a uniquely identified uncertain attempt, ledger and linked job, with new audit references; preserves upstream HTTP status/timestamps. Offline recovery can finalize a job with proven linked acceptance. | Both decisions, webhook correlation, offline recovery, fencing |
 | SEC-01 | Bounded per-process authentication failure limits by IP/account/kind and by IP; legitimate authenticated callbacks are not blocked. | 401/429 threshold and subsequent valid callback |
-| BUG-03 | Account cooldown is distinct from binding failures; earliest positive eligible retry estimate accounts for quota resets and cooldowns. | Two upstream 429s, local cap, cooldown expiry |
+| BUG-03 | Account cooldown is distinct from binding failures; earliest eligible retry estimate accounts for quota resets and cooldowns. | Two upstream 429s, local cap, expiry during fallback |
 | BUG-04 | Both send routes enforce an explicit 4 MiB encoded JSON limit; semantic text/HTML limits remain. | Multibyte HTML and 413 |
 | BUG-05 | Disabled links can be reactivated with original ID; global credential disable removes associated circuit state and fences late outcomes. | Active duplicate, reattach, disable, generation fence |
 | BUG-06 | Document and distinguish independent defaults for upstream accounts and project-level environment budgets; existing configured account caps are not changed. | Existing quota persistence and shared-account tests |
@@ -20,7 +20,7 @@ Scope: managed TypeScript API, SQLite ledger and queue, Resend and Brevo adapter
 
 - Node 24, pnpm 9.15.4, frozen dependency lockfile.
 - `pnpm typecheck`: passed (including operational soak script).
-- `pnpm test`: 97 tests passed (core 5; Resend 11; Brevo 11; API/dashboard 70).
+- `pnpm test`: 98 tests passed (core 5; Resend 11; Brevo 11; API/dashboard 71).
 - `pnpm dashboard:typecheck`, `pnpm dashboard:build`: passed.
 - `pnpm audit --audit-level high`: no known vulnerabilities reported.
 - Real loopback HTTP smoke, 3 s at 10 requests/s: 30 requests, 24 distinct accepted dispatches, 3 intentional conflicts, 0 duplicates, 0 real emails. Exact counts independently cross-checked in the SQLite ledger.
