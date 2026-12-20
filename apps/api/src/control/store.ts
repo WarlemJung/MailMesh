@@ -149,16 +149,23 @@ export function openControl(path: string, masterKey: Buffer) {
       return row ? { id: str(row.id), name: str(row.name) } : null;
     },
     accounts() {
-      return db.prepare('SELECT id,kind,name,per_minute,daily,monthly FROM provider_accounts ORDER BY kind,name,id').all();
+      return db.prepare('SELECT a.id,a.kind,a.name,a.per_minute,a.daily,a.monthly, EXISTS(SELECT 1 FROM webhook_secrets w WHERE w.account_id=a.id) AS webhookConfigured FROM provider_accounts a ORDER BY kind,name,id').all();
     },
     addAccount(kind:ProviderKind,name:string,perMinute:number,daily:number,monthly:number|null=null) {
       const id=randomUUID();
       db.prepare('INSERT INTO provider_accounts(id,kind,name,per_minute,daily,monthly) VALUES (?,?,?,?,?,?)').run(id,kind,name,perMinute,daily,monthly);
       return {id,kind,name,per_minute:perMinute,daily,monthly};
     },
-    updateAccount(id:string,perMinute:number,daily:number,monthly?:number|null) {
-      return db.prepare('UPDATE provider_accounts SET per_minute=?,daily=?,monthly=CASE WHEN ? THEN ? ELSE monthly END WHERE id=? RETURNING id,kind,name,per_minute,daily,monthly')
-        .get(perMinute,daily,monthly!==undefined?1:0,monthly??null,id) ?? null;
+    updateAccount(id:string,perMinute:number,daily:number,monthly?:number|null,name?:string) {
+      return db.prepare('UPDATE provider_accounts SET per_minute=?,daily=?,monthly=CASE WHEN ? THEN ? ELSE monthly END,name=COALESCE(?,name) WHERE id=? RETURNING id,kind,name,per_minute,daily,monthly')
+        .get(perMinute,daily,monthly!==undefined?1:0,monthly??null,name??null,id) ?? null;
+    },
+    deleteUnusedAccount(id:string) {
+      // Never delete default accounts or any account with credential/webhook history.
+      if(!db.prepare('SELECT 1 FROM provider_accounts WHERE id=?').get(id))return 'missing';
+      if(id.endsWith(':default'))return 'in_use';
+      const result=db.prepare('DELETE FROM provider_accounts WHERE id=? AND NOT EXISTS(SELECT 1 FROM provider_credentials WHERE account_id=?) AND NOT EXISTS(SELECT 1 FROM webhook_secrets WHERE account_id=?)').run(id,id,id);
+      return result.changes===1?'deleted':'in_use';
     },
     accountMatches(id:string,kind:ProviderKind) {
       return Boolean(db.prepare('SELECT 1 FROM provider_accounts WHERE id=? AND kind=?').get(id,kind));

@@ -7,7 +7,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "corepack pnpm build"
   },
   "dependencies": {
     "@mailmesh/core": "workspace:*"
@@ -16,5 +18,19 @@
     "@types/node": "^22",
     "typescript": "^5.7.3",
     "vitest": "^4.1.12"
+  },
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
   }
 }

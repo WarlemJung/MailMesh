@@ -21,15 +21,17 @@
     </section>
     <div id="app" hidden>
       <div class="workspace-heading">
-        <div><p class="eyebrow">WORKSPACE</p><h2 id="active-project-name">Escolha um projeto</h2><p class="muted">Configure uma etapa por vez. Cada projeto tem suas próprias credenciais.</p></div>
+        <div><p class="eyebrow">WORKSPACE</p><h2 id="active-project-name">Escolha um projeto</h2><p class="muted">Configure uma etapa por vez. Cada projeto tem seus próprios vínculos e chaves.</p></div>
         <div class="project-switch"><label for="projects">Projeto ativo</label><select id="projects" aria-label="Selecionar projeto" disabled></select></div>
       </div>
       <p id="nav-scroll-hint" class="nav-scroll-hint" aria-hidden="true" hidden>Deslize para ver todas as etapas →</p>
       <nav class="workspace-nav" aria-label="Etapas de configuração">
         <button type="button" class="nav-step active" data-view-target="overview" aria-pressed="true" aria-controls="view-overview">Visão geral</button>
-        <button type="button" class="nav-step" data-view-target="providers" aria-pressed="false" aria-controls="view-providers" disabled>1 · Provedores</button>
-        <button type="button" class="nav-step" data-view-target="keys" aria-pressed="false" aria-controls="view-keys" disabled>2 · Chaves API</button>
-        <button type="button" class="nav-step" data-view-target="send" aria-pressed="false" aria-controls="view-send" disabled>3 · Testar envio</button>
+        <button type="button" class="nav-step" data-view-target="providers" aria-pressed="false" aria-controls="view-providers" disabled>Provedores</button>
+        <button type="button" class="nav-step" data-view-target="keys" aria-pressed="false" aria-controls="view-keys" disabled>Chaves API</button>
+        <button type="button" class="nav-step" data-view-target="send" aria-pressed="false" aria-controls="view-send" disabled>Testar envio</button>
+        <button type="button" class="nav-step" data-view-target="accounts" aria-pressed="false" aria-controls="view-accounts">Contas e credenciais</button>
+        <button type="button" class="nav-step" data-view-target="operations" aria-pressed="false" aria-controls="view-operations">Operações</button>
       </nav>
       <section id="view-overview" data-view="overview" class="view">
         <div class="view-title"><div><p class="eyebrow">VISÃO GERAL</p><h2>Comece por um projeto</h2><p>Adicione um provedor, gere uma chave exclusiva e depois teste uma mensagem.</p></div></div>
@@ -64,11 +66,51 @@
       </div>
       <p id="empty-project" class="empty-helper" hidden>Nenhum projeto cadastrado. Crie o primeiro acima para liberar Provedores, Chaves API e Testar envio.</p>
       </section>
+      <section id="view-accounts" data-view="accounts" class="view" hidden>
+        <div class="section-heading"><div><h2>Contas e credenciais</h2><p class="muted">Cada conta representa uma cota real do provedor. Uma credencial pode ser vinculada a vários projetos.</p></div><button id="refresh-accounts" class="ghost" type="button">Atualizar</button></div>
+        <section class="card"><h2>Nova conta</h2><form id="new-account" class="form-grid">
+          <div><label for="account-kind">Provedor</label><select id="account-kind" required></select></div>
+          <div><label for="account-name">Nome da conta</label><input id="account-name" maxlength="100" required></div>
+          <div><label for="account-minute">Tentativas/minuto</label><input id="account-minute" type="number" min="1" max="1000000" value="60" required></div>
+          <div><label for="account-daily">Destinatários/dia</label><input id="account-daily" type="number" min="1" max="1000000000" value="1000" required></div>
+          <div><label for="account-monthly">Destinatários/mês (opcional)</label><input id="account-monthly" type="number" min="1" max="1000000000"></div>
+          <button type="submit">Criar conta</button>
+        </form></section>
+        <div id="account-list" class="admin-grid"></div>
+        <section class="card"><h2>Nova credencial reutilizável</h2><form id="new-credential" class="form-grid">
+          <div><label for="credential-account">Conta</label><select id="credential-account" required></select></div>
+          <div><label for="credential-token">Token</label><input id="credential-token" type="password" autocomplete="off" minlength="8" maxlength="2000" required></div>
+          <button type="submit">Salvar credencial</button>
+        </form><div id="credential-list" class="records"></div></section>
+      </section>
+      <section id="view-operations" data-view="operations" class="view" hidden>
+        <div class="section-heading"><div><h2>Operações</h2><p class="muted">Contadores do processo, cotas persistidas, fila e histórico de entregas.</p></div><button id="refresh-operations" class="ghost" type="button">Atualizar</button></div>
+        <section class="card"><h2>Roteamento e webhooks</h2><div id="metrics-list" class="admin-grid"></div><h3>Circuitos de proteção</h3><div id="circuit-list" class="records"></div></section>
+        <section class="card"><div class="section-heading"><div><h2>Backups</h2><p id="backup-status" class="muted" aria-live="polite"></p></div><button id="backup-create" type="button" class="ghost" disabled>Criar backup agora</button></div><div id="backup-list" class="records"></div><p class="muted">Restauração somente offline. Preserve a chave mestra separadamente e copie os snapshots para outro disco seguro.</p></section>
+        <section class="card"><h2>Histórico por projeto</h2><label for="audit-project">Projeto (inclui desativados)</label><select id="audit-project"></select>
+          <label for="job-filter">Estado da fila</label><select id="job-filter"><option value="">Todos</option><option value="queued">Na fila</option><option value="processing">Processando</option><option value="accepted">Aceitos</option><option value="dead">Encerrados (DLQ)</option><option value="uncertain">Incertos</option></select>
+          <p class="muted">Últimos 100 registros de cada histórico. Mensagens encerradas não são reenviadas automaticamente.</p>
+          <h3>Fila de e-mails</h3><div id="job-list" class="records"></div>
+          <h3>Tentativas</h3><div id="attempt-list" class="records"></div>
+          <h3>Reconciliações</h3><div id="reconciliation-list" class="records"></div>
+        </section>
+        <section class="card"><h2>Inspeção e reconciliação</h2><p class="muted">Consulte a chave de idempotência original. Reconcilie somente depois de verificar os registros no provedor externo.</p>
+          <form id="inspect-delivery" class="form-grid"><div><label for="inspect-key">Chave de idempotência</label><input id="inspect-key" maxlength="128" required></div><button type="submit">Consultar entrega</button></form>
+          <div id="inspect-result" class="records" aria-live="polite"></div>
+          <form id="reconcile-delivery" class="form-grid" hidden>
+            <div><label for="reconcile-decision">Resultado verificado</label><select id="reconcile-decision"><option value="accepted">Aceito pelo provedor</option><option value="not_accepted">Não aceito</option></select></div>
+            <div><label for="reconcile-message">ID externo (obrigatório para aceito)</label><input id="reconcile-message" maxlength="512"></div>
+            <label class="check-label"><input id="reconcile-confirm" type="checkbox" required> Conferi os registros no provedor e confirmo a decisão.</label>
+            <button type="submit">Registrar reconciliação</button>
+          </form>
+        </section>
+      </section>
       <div id="project-panels" class="panels">
         <section id="view-providers" data-view="providers" class="card view" hidden>
           <div class="section-heading"><div><h2>Provedores</h2><p class="muted">Prioridade menor significa primeira tentativa. Fallback só ocorre após rejeição definitiva.</p></div></div>
           <div id="providers-list" class="records" role="list"></div>
           <p id="provider-tie-warning" class="priority-warning" role="status" hidden></p>
+          <details class="disclosure"><summary>Vincular credencial existente</summary><form id="link-credential" class="form-grid"><div><label for="link-select">Credencial</label><select id="link-select" required></select></div><div><label for="link-priority">Prioridade</label><input id="link-priority" type="number" value="0" min="0" max="10000" required></div><div><label for="link-weight">Peso</label><input id="link-weight" type="number" value="1" min="1" max="100" required></div><button type="submit">Vincular</button></form></details>
           <details id="provider-setup" class="disclosure"><summary>Adicionar provedor</summary><p class="muted">A credencial será criptografada no servidor.</p><form id="new-provider" class="form-grid">
             <div><label for="provider-type">Serviço</label><select id="provider-type" required></select></div>
             <div><label for="provider-priority">Prioridade</label><input type="number" id="provider-priority" min="0" max="10000" step="1" value="0" required /><small id="provider-priority-hint" class="field-help">Sugestão: 0.</small></div>
@@ -88,14 +130,18 @@
         <form id="send-test" class="form-grid">
           <div><label for="send-key">Chave API do projeto</label><input id="send-key" type="password" autocomplete="off" required /></div>
           <div><label for="send-from">Remetente verificado</label><input id="send-from" type="email" placeholder="remetente@exemplo.com" required /></div>
-          <div><label for="send-to">Destinatário</label><input id="send-to" type="email" placeholder="destinatario@exemplo.com" required /></div>
+          <div><label for="send-to">Destinatários (vírgulas)</label><input id="send-to" type="email" multiple placeholder="destinatario@exemplo.com" required /></div>
           <div><label for="send-subject">Assunto</label><input id="send-subject" maxlength="255" value="Teste MailMesh" required /></div>
           <div class="span-two"><label for="send-text">Mensagem</label><textarea id="send-text" rows="3" required>Esta é uma mensagem de teste do MailMesh.</textarea></div>
+          <details class="disclosure span-two"><summary>Opções de mensagem</summary>
+            <div class="form-grid"><div><label for="send-mode">Modo</label><select id="send-mode"><option value="sync">Envio direto</option><option value="queue">Fila durável</option></select></div><div><label for="send-reply">Reply-To (opcional)</label><input id="send-reply" type="email"></div><div><label for="send-cc">CC (separados por vírgula)</label><input id="send-cc"></div><div><label for="send-bcc">BCC (separados por vírgula)</label><input id="send-bcc"></div><div class="span-two"><label for="send-html">HTML (opcional)</label><textarea id="send-html" maxlength="500000" rows="3"></textarea></div></div>
+          </details>
+          <p id="send-receipt" class="span-two muted" aria-live="polite"></p>
           <button id="send-test-submit" type="submit">Confirmar e enviar teste</button>
         </form>
       </section>
     </div>
-    <p id="notice" role="status" aria-live="polite" class="notice" hidden></p>
+    <div id="notice" class="notice" hidden><span id="notice-message" role="status" aria-live="polite"></span><button id="dismiss-notice" class="ghost" type="button" aria-label="Fechar aviso">×</button></div>
     <footer>MailMesh é experimental e self-hosted. HTTP 202 significa aceite pelo provedor, não entrega final.</footer>
   </main>
   <script type="module" src="./main.ts"></script>

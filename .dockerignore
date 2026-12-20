@@ -9,3 +9,8 @@ node_modules
 !.env.example
 *.sqlite*
 coverage
+
+backups
+**/snapshot-*
+**/.partial-*
+**/RESTORE_REVIEW_REQUIRED

@@ -63,10 +63,11 @@ export function registerWebhookRoutes(app:FastifyInstance,store:ReturnType<typeo
   const metrics={unknownEvents:0,authFailures:0,authRateLimited:0};
   // Encapsulated raw parser: regular JSON routes keep their normal parser.
   void app.register(async scope=>{
-    scope.removeContentTypeParser('application/json');
+    scope.removeContentTypeParser(['application/json','text/plain']);
     scope.addContentTypeParser('application/json',{parseAs:'buffer'},(_req,body,done)=>done(null,body));
     scope.post<{Params:{kind:string;accountId:string};Body:Buffer}>('/v1/webhooks/:kind/:accountId',{
       bodyLimit:256*1024,
+      onRequest:async(req,reply)=>{if(req.headers['content-type']?.split(';')[0]?.trim().toLowerCase()!=='application/json')return reply.code(415).send({error:'unsupported_media_type'});},
       schema:{params:{type:'object',required:['kind','accountId'],properties:{kind:{type:'string',enum:['resend','brevo']},accountId:{type:'string',minLength:1,maxLength:100}}}},
     },async(req,reply)=>{
       const {accountId}=req.params,kind=req.params.kind as ProviderKind;

@@ -150,6 +150,9 @@ describe('durable queue',()=>{
     expect(db.prepare('SELECT dispatch_id,job_id FROM reconciliation_audit').get()).toMatchObject({dispatch_id:expect.any(String),job_id:queued.json().jobId});
     expect(db.prepare('SELECT payload FROM email_jobs').get()?.payload).toBeNull();
     db.close();
+    const replay=await app.inject({method:'POST',url:'/v1/emails',headers:a.headers,payload:message});
+    expect(replay.statusCode).toBe(decision==='accepted'?202:409);
+    if(decision==='not_accepted')expect(replay.json().error).toBe('idempotency_closed');
     expect(send).toHaveBeenCalledTimes(1);
   });
   it('retries definitive rate limiting, then accepts via the same ledger',async()=>{

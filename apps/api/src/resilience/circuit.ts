@@ -14,7 +14,11 @@ export class CircuitBreaker {
   tryAcquire(id:string):boolean {
     if (!this.isAvailable(id)) return false;
     const state=this.states.get(id);
-    if(state && state.failures>=this.threshold) state.probing=true;
+    if(state && state.failures>=this.threshold) {
+      state.probing=true;
+      // Fence results from requests predating this half-open probe.
+      this.generations.set(id,{});
+    }
     return true;
   }
   generation(id:string):object {
@@ -28,6 +32,12 @@ export class CircuitBreaker {
     // A request that was already in flight must not clear a new cooldown.
     if(state && state.until>this.now()) return;
     this.states.delete(id);
+  }
+  /** Definitive non-health rejection: release a probe without erasing failures. */
+  releaseProbe(id:string,token:object):void {
+    if(this.generations.get(id)!==token)return;
+    const state=this.states.get(id);
+    if(state?.probing)state.probing=false;
   }
   forget(id: string): void { this.states.delete(id); this.generations.delete(id); }
   failure(id: string, cooldownMs=this.cooldownMs,token?:object): void {
