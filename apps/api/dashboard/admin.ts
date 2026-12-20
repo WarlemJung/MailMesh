@@ -96,7 +96,7 @@ export function createAdminUI(json:Json,run:Run,notice:(message:string,error?:bo
     }));
   }
   async function loadHistory(){
-    const seq=++historySeq,id=val('audit-project');resetInspection();jobs=[];
+    const seq=++historySeq,id=val('audit-project');jobs=[];
     for(const list of ['job-list','attempt-list','reconciliation-list'])el(list).replaceChildren();
     if(!id){renderJobs();return;}
     const prefix=projectPath(id);
@@ -123,10 +123,10 @@ export function createAdminUI(json:Json,run:Run,notice:(message:string,error?:bo
     if(!val('audit-project'))el<HTMLSelectElement>('audit-project').value=selected()||allProjects[0]?.id||'';
     await Promise.all([loadHistory(),loadBackups()]);
   }
-  function setProjects(projects:Project[]){allProjects=projects;fill('audit-project',projects.map(p=>({id:p.id,label:p.name+(p.active?'':' (desativado)')})));}
+  function setProjects(projects:Project[]){const previous=val('audit-project');allProjects=projects;fill('audit-project',projects.map(p=>({id:p.id,label:p.name+(p.active?'':' (desativado)')})));if(previous!==val('audit-project')){historySeq++;resetInspection();}}
   el('refresh-accounts').addEventListener('click',()=>void run(loadAccounts));
   el('refresh-operations').addEventListener('click',()=>void run(loadOperations));
-  el('audit-project').addEventListener('change',()=>void run(loadHistory));
+  el('audit-project').addEventListener('change',()=>{resetInspection();void run(loadHistory);});
   el('job-filter').addEventListener('change',renderJobs);
   el('inspect-key').addEventListener('input',resetInspection);
   el('new-account').addEventListener('submit',event=>{event.preventDefault();void run(async()=>{
@@ -153,7 +153,7 @@ export function createAdminUI(json:Json,run:Run,notice:(message:string,error?:bo
     const decision=val('reconcile-decision'),providerMessageId=val('reconcile-message').trim();
     if(decision==='accepted'&&!providerMessageId){notice('Informe o ID externo verificado.',true);return;}
     if(!window.confirm('Registrar a decisão de reconciliação? Esta ação não envia e-mail.'))return;
-    await json(projectPath(inspected.projectId)+'/deliveries/reconcile',body('POST',{idempotencyKey:inspected.key,decision,confirmation:'I_HAVE_CHECKED_PROVIDER_RECORDS',...(decision==='accepted'?{providerMessageId}:{})}));await loadHistory();notice('Reconciliação registrada.');
+    await json(projectPath(inspected.projectId)+'/deliveries/reconcile',body('POST',{idempotencyKey:inspected.key,decision,confirmation:'I_HAVE_CHECKED_PROVIDER_RECORDS',...(decision==='accepted'?{providerMessageId}:{})}));resetInspection();await loadHistory();notice('Reconciliação registrada.');
   });});
   function clear(){accountSeq++;operationSeq++;historySeq++;resetInspection();allProjects=[];jobs=[];
     for(const id of ['account-list','credential-list','metrics-list','circuit-list','job-list','attempt-list','reconciliation-list','credential-account','link-select','audit-project','account-kind','backup-list','backup-status'])el(id).replaceChildren();
