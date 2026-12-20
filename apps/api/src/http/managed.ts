@@ -4,6 +4,7 @@ import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { openControl, type ProviderKind } from '../control/store.js';
 import { openLedger } from '../storage/ledger.js';
+import { openQueue } from '../storage/queue.js';
 import { ProviderError } from '@mailmesh/core';
 import { createAdapter, providerKinds } from '../control/registry.js';
 import { CircuitBreaker, parseRetryAfter } from '../resilience/circuit.js';
@@ -38,14 +39,15 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   if (![perMinute,daily].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid quotas');
   const store = openControl(options.controlDb, masterKey);
   const ledger = openLedger(options.ledgerDb);
+  const queue = openQueue(options.ledgerDb,masterKey);
   const breaker = new CircuitBreaker();
   const adminFailures = new AuthFailureLimiter();
   const projectFailures = new AuthFailureLimiter();
   app.decorate('managedReadiness', () => {
-    try { return ledger.ready() && Array.isArray(store.projects()); }
+    try { return ledger.ready() && queue.ready() && Array.isArray(store.projects()); }
     catch { return false; }
   });
-  app.addHook('onClose', async () => { store.close(); ledger.close(); });
+
   const factory = options.adapterFactory ?? createAdapter;
   const accountCooldown = new CircuitBreaker(1);
   const routingMetrics = {accepted:0,replayed:0,uncertain:0,failovers:0,quotaExhausted:0};
@@ -78,6 +80,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     const providers=store.providers(req.params.projectId);
     if (!store.deactivateProject(req.params.projectId))
       return reply.code(404).send({error:'not_found'});
+    queue.cancelProject(req.params.projectId);
     for (const provider of providers) breaker.forget(String(provider.id));
     return reply.code(204).send();
   });
@@ -199,23 +202,15 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     try {return {attempts:ledger.attempts(req.params.projectId)};}
     catch {return reply.code(503).send({error:'storage_unavailable'});}
   });
-  const authenticatedProjects = new WeakMap<FastifyRequest, string>();
-  app.post<{Body:EmailMessage}>('/v1/emails', {
-    schema:{body:emailSchema},
-    onRequest: async (req, reply) => {
-      const header=req.headers.authorization;
-      if (!header?.startsWith('Bearer ')) return failedAuthentication(req,reply,projectFailures);
-      let project;
-      try { project=store.resolveKey(header.slice(7)); }
-      catch { return reply.code(503).send({error:'storage_unavailable'}); }
-      if (!project) return failedAuthentication(req,reply,projectFailures);
-      projectFailures.success(req.ip);
-      authenticatedProjects.set(req,project.id);
-    },
-  },async (req,reply)=>{
-    const projectId=authenticatedProjects.get(req);
-    if (!projectId) return reply.code(401).send({error:'unauthorized'});
-    const message = {...req.body, idempotencyKey:scopedKey(projectId, req.body.idempotencyKey)};
+  // One delivery engine for synchronous HTTP and the durable worker.
+  async function dispatch(projectId:string,message:EmailMessage,log:FastifyRequest['log']) {
+    let status=200;
+    const headers:Record<string,string>={};
+    const reply={
+      code(value:number){status=value;return reply;},
+      header(name:string,value:string|number){headers[name]=String(value);return reply;},
+      send(payload:unknown){return {status,headers,payload};},
+    };
     // Replay must not depend on circuit health or current provider configuration.
     // This read-only lookup cannot create pending claims or consume quota.
     let previous;
@@ -278,7 +273,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
         if (!result.accepted) {
           breaker.failure(provider.id);
           routingMetrics.uncertain++;
-          req.log.warn({provider:provider.kind,providerId:provider.id}, 'provider did not confirm acceptance');
+          log.warn({provider:provider.kind,providerId:provider.id}, 'provider did not confirm acceptance');
           try {claim.uncertain(reservation.dispatchId);} catch {return reply.code(503).send({error:'delivery_state_unconfirmed'});}
           return reply.code(502).send({error:'delivery_uncertain'});
         }
@@ -286,17 +281,17 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
         try { claim.accept(result.providerMessageId,reservation.dispatchId); }
         catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
         routingMetrics.accepted++;
-        req.log.info({provider:provider.kind,providerId:provider.id}, 'provider accepted email');
+        log.info({provider:provider.kind,providerId:provider.id}, 'provider accepted email');
         return reply.code(202).send({...result,provider:provider.kind});
       } catch(err){
         if (err instanceof ProviderError && [400,422].includes(err.status)){
-          req.log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected invalid email');
+          log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected invalid email');
           breaker.success(provider.id);
           try {claim.rejectedAttempt(reservation.dispatchId,err.status);claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
           return reply.code(422).send({error:'provider_validation'});
         }
         if (err instanceof ProviderError && [401,403,429].includes(err.status)){
-          req.log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected email');
+          log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected email');
           breaker.failure(provider.id);
           try {claim.rejectedAttempt(reservation.dispatchId,err.status);} catch {return reply.code(503).send({error:'delivery_state_unconfirmed'});}
           if (err.status===429) {
@@ -308,7 +303,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
           } else if (!sawRateLimit) safeError='provider_configuration';
           continue; // A definitive rejection permits trying the next provider.
         }
-        req.log.warn({provider:provider.kind,providerId:provider.id,
+        log.warn({provider:provider.kind,providerId:provider.id,
           upstreamStatus:err instanceof ProviderError ? err.status : undefined,
           failureType:err instanceof Error ? err.name : 'unknown'}, 'provider outcome uncertain');
         breaker.failure(provider.id);
@@ -323,5 +318,98 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
     if (sawRateLimit) reply.header('Retry-After',retryAfter);
     return reply.code(sawRateLimit?429:502).send({error:sawRateLimit?'provider_rate_limit':safeError});
+  }
+  const authenticatedProjects = new WeakMap<FastifyRequest,string>();
+  const authenticateProject=async(req:FastifyRequest,reply:FastifyReply)=>{
+    const header=req.headers.authorization;
+    if(!header?.startsWith('Bearer ')) return failedAuthentication(req,reply,projectFailures);
+    let project;
+    try {project=store.resolveKey(header.slice(7));}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+    if(!project) return failedAuthentication(req,reply,projectFailures);
+    projectFailures.success(req.ip);
+    authenticatedProjects.set(req,project.id);
+  };
+  app.post<{Body:EmailMessage}>('/v1/emails',{
+    schema:{body:emailSchema},onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId) return reply.code(401).send({error:'unauthorized'});
+    const result=await dispatch(projectId,{...req.body,idempotencyKey:scopedKey(projectId,req.body.idempotencyKey)},req.log);
+    for(const [name,value] of Object.entries(result.headers)) reply.header(name,value);
+    return reply.code(result.status).send(result.payload);
+  });
+  app.post<{Body:EmailMessage}>('/v1/email-jobs',{
+    schema:{body:emailSchema},onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId) return reply.code(401).send({error:'unauthorized'});
+    try {
+      const result=queue.enqueue(projectId,{...req.body,idempotencyKey:scopedKey(projectId,req.body.idempotencyKey)});
+      if(result.kind==='conflict') return reply.code(409).send({error:'idempotency_conflict'});
+      if(result.kind==='full') return reply.header('Retry-After',60).code(429).send({error:'queue_full'});
+      return reply.code(202).send({...result.job,replayed:result.replayed});
+    } catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get<{Params:{id:string}}>('/v1/email-jobs/:id',{
+    schema:{params:object({id:uuidSchema},['id'])},onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId) return reply.code(401).send({error:'unauthorized'});
+    try {const job=queue.status(projectId,req.params.id);return job?reply.send(job):reply.code(404).send({error:'not_found'});}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/email-jobs',{
+    schema:{params:paramsProject},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    if(!store.projectExists(req.params.projectId)) return reply.code(404).send({error:'not_found'});
+    try {return {jobs:queue.list(req.params.projectId)};}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  let active:Promise<void>|undefined;
+  let timer:ReturnType<typeof setInterval>|undefined;
+  let closing=false;
+  async function processJob(){
+    const job=queue.take();
+    if(!job) return;
+    try {
+      const projectId=String(job.project_id);
+      if(!store.projects().some(p=>p.id===projectId&&Number(p.active)===1)){
+        queue.finish(job,'dead','project_deactivated');return;
+      }
+      const result=await dispatch(projectId,queue.decrypt(job),app.log);
+      const payload=result.payload as {error?:string;providerMessageId?:string};
+      if(result.status===202&&typeof payload.providerMessageId==='string'){
+        queue.finish(job,'accepted',null,payload.providerMessageId);return;
+      }
+      const error=payload.error??'delivery_state_unconfirmed';
+      // Only outcomes explicitly known not to have dispatched may be retried.
+      const retryable=(result.status===429&&error!=='auth_rate_limited')||
+        ['no_provider','all_provider_circuits_open','provider_unavailable'].includes(error);
+      if(retryable&&Number(job.attempts)<5){
+        const retryAfter=Number(result.headers['Retry-After']??0);
+        const delay=Math.max(2**Number(job.attempts),Number.isFinite(retryAfter)?Math.ceil(retryAfter):0);
+        queue.finish(job,'queued',error,null,delay);return;
+      }
+      const definitive=retryable||['provider_validation','provider_configuration','idempotency_conflict'].includes(error);
+      queue.finish(job,definitive?'dead':'uncertain',error);
+    } catch {
+      // Never requeue a job after an unexpected exception.
+      queue.finish(job,'uncertain','delivery_state_unconfirmed');
+    }
+  }
+  const tick=()=>{
+    if(closing||active) return;
+    active=processJob().catch(()=>{app.log.error('email queue processing failed');}).finally(()=>{active=undefined;});
+  };
+  app.addHook('onReady',async()=>{
+    timer=setInterval(tick,250);
+    timer.unref();
+  });
+  app.addHook('onClose',async()=>{
+    closing=true;
+    if(timer) clearInterval(timer);
+    await active;
+    queue.close();store.close();ledger.close();
   });
 }
