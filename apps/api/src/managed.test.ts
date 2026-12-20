@@ -529,7 +529,7 @@ describe('managed-only HTTP regression coverage',()=>{
     await addProvider(first,id,'resend',0,'test-provider-token');
     const headers={authorization:'Bearer '+key.token};
     const send=(app:ReturnType<typeof buildApp>,payload=sender)=>app.inject({method:'POST',url:'/v1/emails',headers,payload});
-    const pending=send(first);
+    const pending=send(first).then(response=>response);
     try{
       for(let i=0;i<100&&calls===0;i++)await new Promise(resolve=>setTimeout(resolve,10));
       expect(calls).toBe(1);
