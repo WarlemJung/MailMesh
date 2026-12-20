@@ -17,11 +17,6 @@ export function openLedger(path: string) {
   try { db.exec(`
     PRAGMA journal_mode=WAL;
     PRAGMA busy_timeout=3000;
-    CREATE TABLE IF NOT EXISTS usage (
-      id INTEGER PRIMARY KEY, minute INTEGER, attempts INTEGER,
-      day INTEGER, recipients INTEGER
-    );
-    INSERT OR IGNORE INTO usage VALUES (1, 0, 0, 0, 0);
     CREATE TABLE IF NOT EXISTS usage_scopes (
       scope TEXT PRIMARY KEY, minute INTEGER NOT NULL DEFAULT 0,
       attempts INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0,
@@ -89,8 +84,6 @@ export function openLedger(path: string) {
     db.exec('BEGIN IMMEDIATE');
     try {action();db.exec('COMMIT');} catch (error){db.exec('ROLLBACK');throw error;}
   };
-  const usage = db.prepare('SELECT * FROM usage WHERE id = 1');
-  const update = db.prepare('UPDATE usage SET minute=?, attempts=?, day=?, recipients=? WHERE id=1');
   const scopeInit = db.prepare('INSERT OR IGNORE INTO usage_scopes(scope) VALUES (?)');
   const scopeRead = db.prepare('SELECT minute,attempts,day,recipients FROM usage_scopes WHERE scope=?');
   const scopeUpdate = db.prepare('UPDATE usage_scopes SET minute=?,attempts=?,day=?,recipients=? WHERE scope=?');
@@ -203,13 +196,13 @@ export function openLedger(path: string) {
     },
     ready() {
       try {
-        return Boolean(usage.get());
+        return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'").get());
       } catch {
         return false;
       }
     },
     close: () => db.close(),
-    claim(message: EmailMessage, perMinute: number, daily: number, scope?: string) {
+    claim(message: EmailMessage, perMinute: number, daily: number, scope: string) {
       db.exec('BEGIN IMMEDIATE');
       try {
         const result = reserve();
@@ -230,8 +223,8 @@ export function openLedger(path: string) {
           const now = Math.floor(Date.now() / 1000);
           const minute = Math.floor(now / 60);
           const day = Math.floor(now / 86400);
-          if (scope) scopeInit.run(scope);
-          const row = (scope ? scopeRead.get(scope) : usage.get())!;
+          scopeInit.run(scope);
+          const row = scopeRead.get(scope)!;
           const attempts = row.minute === minute ? Number(row.attempts) : 0;
           const recipients = row.day === day ? Number(row.recipients) : 0;
           if (recipients + recipientCount > daily || attempts >= perMinute) {
@@ -244,8 +237,7 @@ export function openLedger(path: string) {
               retry: period - now % period,
             } as const;
           }
-          if (scope) scopeUpdate.run(minute, attempts + 1, day, recipients + recipientCount, scope);
-          else update.run(minute, attempts + 1, day, recipients + recipientCount);
+          scopeUpdate.run(minute, attempts + 1, day, recipients + recipientCount, scope);
           return {
             state: 'new',
             attemptId,
