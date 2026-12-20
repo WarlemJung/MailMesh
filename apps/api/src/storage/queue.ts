@@ -1,0 +1,88 @@
+import { DatabaseSync } from 'node:sqlite';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import type { EmailMessage } from '@mailmesh/core';
+
+type State = 'queued'|'processing'|'accepted'|'dead'|'uncertain';
+type Row = Record<string, unknown>;
+const metadata = (row:Row) => ({
+  jobId:String(row.id), state:String(row.state) as State, attempts:Number(row.attempts),
+  availableAt:Number(row.available_at), createdAt:Number(row.created_at),
+  updatedAt:Number(row.updated_at), error:row.error === null ? null : String(row.error),
+  providerMessageId:row.provider_message_id === null ? null : String(row.provider_message_id),
+});
+const now = () => Math.floor(Date.now()/1000);
+const canonical = (m:EmailMessage) => JSON.stringify([m.from,m.to,m.subject,m.text??null,m.html??null,m.replyTo??null,m.cc??null,m.bcc??null]);
+
+/** Single-host durable queue; payload is encrypted and removed on terminal outcomes. */
+export function openQueue(path:string, masterKey:Buffer) {
+  const db=new DatabaseSync(path);
+  const key=createHmac('sha256',masterKey).update('mailmesh/queue/payload/v1').digest();
+  const fingerprintKey=createHmac('sha256',masterKey).update('mailmesh/queue/fingerprint/v1').digest();
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;");
+    db.exec("CREATE TABLE IF NOT EXISTS email_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, scoped_key TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','processing','accepted','dead','uncertain')), payload TEXT, nonce TEXT, tag TEXT, attempts INTEGER NOT NULL DEFAULT 0, available_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, error TEXT, provider_message_id TEXT, UNIQUE(project_id,scoped_key)); CREATE INDEX IF NOT EXISTS ix_email_jobs_ready ON email_jobs(state,available_at,created_at); CREATE INDEX IF NOT EXISTS ix_email_jobs_project ON email_jobs(project_id,state);");
+  } catch(error) {db.close();throw error;}
+  const aad=(projectId:string,id:string)=>Buffer.from(JSON.stringify([projectId,id]));
+  return {
+    enqueue(projectId:string,message:EmailMessage) {
+      const fingerprint=createHmac('sha256',fingerprintKey).update(canonical(message)).digest('hex');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const existing=db.prepare('SELECT * FROM email_jobs WHERE project_id=? AND scoped_key=?').get(projectId,message.idempotencyKey);
+        if(existing) {
+          db.exec('COMMIT');
+          return existing.fingerprint===fingerprint ? {kind:'ok',job:metadata(existing),replayed:true} as const : {kind:'conflict'} as const;
+        }
+        const total=Number(db.prepare("SELECT count(*) AS n FROM email_jobs WHERE state IN ('queued','processing')").get()!.n);
+        const scoped=Number(db.prepare("SELECT count(*) AS n FROM email_jobs WHERE project_id=? AND state IN ('queued','processing')").get(projectId)!.n);
+        if(total>=1000||scoped>=100) {db.exec('COMMIT');return {kind:'full'} as const;}
+        const id=randomUUID(), timestamp=now(), nonce=randomBytes(12);
+        const cipher=createCipheriv('aes-256-gcm',key,nonce);
+        cipher.setAAD(aad(projectId,id));
+        const encrypted=Buffer.concat([cipher.update(JSON.stringify(message),'utf8'),cipher.final()]);
+        db.prepare("INSERT INTO email_jobs(id,project_id,scoped_key,fingerprint,state,payload,nonce,tag,available_at,created_at,updated_at) VALUES(?,?,?,?,'queued',?,?,?,?,?,?)")
+          .run(id,projectId,message.idempotencyKey,fingerprint,encrypted.toString('base64'),nonce.toString('base64'),cipher.getAuthTag().toString('base64'),timestamp,timestamp,timestamp);
+        const row=db.prepare('SELECT * FROM email_jobs WHERE id=?').get(id)!;
+        db.exec('COMMIT');
+        return {kind:'ok',job:metadata(row),replayed:false} as const;
+      } catch(error) {db.exec('ROLLBACK');throw error;}
+    },
+    status(projectId:string,id:string) {
+      const row=db.prepare('SELECT * FROM email_jobs WHERE project_id=? AND id=?').get(projectId,id);
+      return row?metadata(row):null;
+    },
+    list(projectId:string) {
+      return db.prepare('SELECT * FROM email_jobs WHERE project_id=? ORDER BY created_at DESC,id LIMIT 100').all(projectId).map(metadata);
+    },
+    take() {
+      const timestamp=now();
+      return db.prepare("UPDATE email_jobs SET state='processing',attempts=attempts+1,updated_at=? WHERE id=(SELECT id FROM email_jobs WHERE state='queued' AND available_at<=? ORDER BY available_at,created_at,id LIMIT 1) AND state='queued' RETURNING *").get(timestamp,timestamp);
+    },
+    decrypt(row:Row):EmailMessage {
+      const decipher=createDecipheriv('aes-256-gcm',key,Buffer.from(String(row.nonce),'base64'));
+      decipher.setAAD(aad(String(row.project_id),String(row.id)));
+      decipher.setAuthTag(Buffer.from(String(row.tag),'base64'));
+      return JSON.parse(Buffer.concat([decipher.update(Buffer.from(String(row.payload),'base64')),decipher.final()]).toString('utf8')) as EmailMessage;
+    },
+    finish(row:Row,state:Exclude<State,'processing'>,error:string|null=null,providerMessageId:string|null=null,delay=0) {
+      const timestamp=now();
+      const result=db.prepare("UPDATE email_jobs SET state=?,error=?,provider_message_id=?,available_at=?,updated_at=?,payload=CASE WHEN ?='queued' THEN payload ELSE NULL END,nonce=CASE WHEN ?='queued' THEN nonce ELSE NULL END,tag=CASE WHEN ?='queued' THEN tag ELSE NULL END WHERE id=? AND state='processing' AND attempts=?")
+        .run(state,error,providerMessageId,timestamp+delay,timestamp,state,state,state,String(row.id),Number(row.attempts));
+      if(Number(result.changes)!==1) throw new Error('Queue reservation ownership lost');
+    },
+    cancelProject(projectId:string) {
+      db.prepare("UPDATE email_jobs SET state='dead',error='project_deactivated',payload=NULL,nonce=NULL,tag=NULL,updated_at=? WHERE project_id=? AND state='queued'").run(now(),projectId);
+    },
+    ready(){return Boolean(db.prepare('SELECT 1 FROM sqlite_master WHERE name=?').get('email_jobs'));},
+    close(){db.close();},
+  };
+}
+
+/** Offline only: caller must stop all MailMesh processes before invoking. */
+export function recoverQueue(path:string) {
+  const db=new DatabaseSync(path);
+  try {
+    if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_jobs'").get()) return 0;
+    return Number(db.prepare("UPDATE email_jobs SET state='uncertain',error='interrupted',payload=NULL,nonce=NULL,tag=NULL,updated_at=? WHERE state='processing'").run(now()).changes);
+  } finally {db.close();}
+}
