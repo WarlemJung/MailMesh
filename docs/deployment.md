@@ -11,4 +11,4 @@ MailMesh's managed API is built for **one host** and local SQLite storage. It is
 
 The default Compose port is bound to localhost only. For remote use place a TLS reverse proxy in front, enforce access rules and do not directly publish admin endpoints. Protect and back up the persistent named volume and the master key. A key loss makes provider secrets unrecoverable.
 
-The service does **not** currently handle multi-host scheduling, webhooks, dead-letter queues, backup automation, GDPR deletion, domain validation, or distributed locking. Do not use it as a large-scale campaign platform.
+The service does **not** currently handle multi-host scheduling, backup automation, GDPR deletion, domain validation, or distributed locking. Do not use it as a large-scale campaign platform. The durable local queue and provider webhooks are available; configure account webhook secrets and expose only their HTTPS paths as described in [Managed API](managed-api.md).
