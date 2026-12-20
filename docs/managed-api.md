@@ -65,7 +65,7 @@ Response `202` means *accepted by the provider*, **not delivered**. Reusing the 
 
 Only definite provider rejections `401/403/429` trigger a next-provider attempt. On timeouts, `409`, `5xx`, crashes or network uncertainty, the idempotency record stays pending and **automatic fallback is prohibited** to avoid duplicate delivery. Pending states need manual reconciliation against provider records. Structured provider-rejection logs contain provider kind, provider ID and upstream HTTP status, but never the API token or provider response body.
 
-Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. The legacy /emails route retains its own global budget. No durable job queue, webhooks, distributed cluster or guaranteed delivery is implemented yet. There is an internal TypeScript client and a local administration dashboard, but no stable published npm SDK or public multi-tenant control plane. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
+Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. The legacy /emails route retains its own global budget. A single-host durable job queue is available via the separate asynchronous API below. Webhooks, distributed clusters and guaranteed delivery are not implemented. There is an internal TypeScript client and a local administration dashboard, but no stable published npm SDK or public multi-tenant control plane. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
 
 ## Admin endpoints
 
@@ -151,3 +151,20 @@ corepack pnpm --filter @mailmesh/api exec tsx src/storage/recover.ts /absolute/p
 ```
 
 This changes processing rows and attempts to uncertain, never clears them or retries a message. Restart and inspect provider records before manually reconciling. Do not run the command while any process can dispatch from the ledger. A lease timeout alone cannot prove delivery did not occur. Automatic migrations preserve existing project keys, binding IDs, accepted replays and legacy secret ciphertext. Back up both databases and master key before upgrade. Rolling back to an old binary requires restoring the pre-upgrade backup.
+
+
+## Durable asynchronous email jobs
+
+Use the same project bearer key and message schema as POST /v1/emails:
+
+- POST /v1/email-jobs returns 202 with jobId, state, attempts, availableAt, createdAt, updatedAt, error, providerMessageId and replayed. This means **persisted in the local queue**, not accepted by the provider.
+- GET /v1/email-jobs/:id returns only metadata for the authenticated project; other projects receive 404.
+- GET /v1/admin/projects/:projectId/email-jobs lists the latest 100 jobs, including the dead-letter and uncertain states, without email payloads.
+
+States: queued, processing, accepted (upstream acceptance, not delivery), dead (definitive failure or retry exhaustion), uncertain (manual investigation required). Same project/key/payload replays the job; changed payload returns 409. The existing delivery ledger is shared with synchronous sends, so do not reuse an idempotency key for a different message or switch delivery modes for an unresolved job.
+
+The worker runs one job at a time, uses existing routing and quotas, and retries only explicitly safe failures (429, no provider, open circuits, definitive provider unavailability), at most five processing attempts with exponential delay and Retry-After. Invalid messages and invalid provider configuration enter the DLQ. Timeouts, ambiguous outcomes, pending ledger records and storage failures never auto-retry. A job in the DLQ is not automatically replayable. A project deactivation cancels queued jobs; already running sends may finish. Key revocation prevents new requests, but does not cancel previously authorized queued jobs.
+
+SQLite persists jobs in MAILMESH_DB. AES-256-GCM encrypts payloads with a domain-separated key derived from MAILMESH_MASTER_KEY and authenticates project/job identity. Terminal jobs remove the encrypted payload from the live row; backups and WAL may retain encrypted data. Metadata remains for idempotency/audit; monitor disk growth. Active queue limits are 100 per project and 1000 total; a full queue returns 429. These are local safety limits, not provider plan quotas.
+
+On clean shutdown the worker stops polling and waits for the active send. After an unclean stop, processing jobs are intentionally not reclaimed. Stop all processes, back up the database and run the existing offline recovery command; it now also marks interrupted queue jobs uncertain. Investigate provider records and the delivery ledger before taking any manual action. Do not create a new idempotency key merely to bypass uncertainty. Single-host deployment only.
