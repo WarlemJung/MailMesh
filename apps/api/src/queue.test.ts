@@ -7,7 +7,7 @@ import { describe,it,expect,afterEach,vi } from 'vitest';
 import { openQueue,recoverQueue } from './storage/queue.js';
 import { buildApp } from './http/app.js';
 import { attachManagedRoutes } from './http/managed.js';
-import type { EmailProviderAdapter } from '@mailmesh/core';
+import { ProviderError, type EmailProviderAdapter } from '@mailmesh/core';
 
 const admin='admin-secret-with-more-than-thirty-two-characters';
 const master=randomBytes(32);
@@ -68,7 +68,7 @@ describe('durable queue',()=>{
     };
     const a=await project('A'),b=await project('B');
     expect((await app.inject({method:'POST',url:'/v1/admin/projects/'+a.id+'/providers',headers,payload:{kind:'resend',priority:0,token:'test-provider-token'}})).statusCode).toBe(201);
-    return {app,a,b};
+    return {app,a,b,path};
   }
   it('accepts asynchronously, isolates status and replays without a second send',async()=>{
     const send=vi.fn(async()=>({accepted:true,providerMessageId:'upstream-1'}));
@@ -84,6 +84,35 @@ describe('durable queue',()=>{
     expect(send).toHaveBeenCalledTimes(1);
     const sync=await app.inject({method:'POST',url:'/v1/emails',headers:a.headers,payload:message});
     expect(sync.statusCode).toBe(202);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('retries definitive rate limiting, then accepts via the same ledger',async()=>{
+    const send=vi.fn<EmailProviderAdapter['send']>()
+      .mockRejectedValueOnce(new ProviderError(429,'1'))
+      .mockResolvedValueOnce({accepted:true,providerMessageId:'after-retry'});
+    const {app,a,path}=await setup(send);
+    const first=await app.inject({method:'POST',url:'/v1/email-jobs',headers:a.headers,payload:message});
+    const url='/v1/email-jobs/'+first.json().jobId;
+    await vi.waitFor(async()=>{
+      expect((await app.inject({url,headers:a.headers})).json()).toMatchObject({state:'queued',attempts:1,error:'provider_rate_limit'});
+    },{timeout:4000});
+    // Keep the production Retry-After intact; advance only the test job's schedule
+    // after the provider cooldown has elapsed.
+    await new Promise(resolve=>setTimeout(resolve,1100));
+    const db=new DatabaseSync(path);
+    db.prepare('UPDATE email_jobs SET available_at=0 WHERE id=?').run(first.json().jobId);
+    db.close();
+    await vi.waitFor(async()=>{expect((await app.inject({url,headers:a.headers})).json().state).toBe('accepted');},{timeout:4000});
+    expect(send).toHaveBeenCalledTimes(2);
+  },10000);
+  it('moves definitive invalid messages to the DLQ without retry',async()=>{
+    const send=vi.fn(async()=>{throw new ProviderError(422);});
+    const {app,a}=await setup(send);
+    const first=await app.inject({method:'POST',url:'/v1/email-jobs',headers:a.headers,payload:message});
+    const url='/v1/email-jobs/'+first.json().jobId;
+    await vi.waitFor(async()=>{
+      expect((await app.inject({url,headers:a.headers})).json()).toMatchObject({state:'dead',attempts:1,error:'provider_validation'});
+    },{timeout:4000});
     expect(send).toHaveBeenCalledTimes(1);
   });
   it('never retries an ambiguous upstream outcome',async()=>{
