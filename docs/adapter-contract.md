@@ -15,7 +15,7 @@ MailMesh adapters implement `EmailProviderAdapter` from `@mailmesh/core`. The in
 
 The reusable suite in `packages/core/testing/adapter-contract.ts` checks stable ID, request mapping, acceptance, error status/retry-after, malformed success and uncertain network errors. Both `packages/adapters/resend/src/adapter-contract.test.ts` and `packages/adapters/brevo/src/adapter-contract.test.ts` run it using mocked fetch.
 
-For a new adapter: create `packages/adapters/<provider>`, implement the core interface, import and execute `runAdapterContract` with provider-specific fixtures, add dedicated edge-case tests, then run the full monorepo CI. Real sandbox delivery and webhook verification are separate opt-in integration tests requiring secret credentials.
+For a new adapter: create `packages/adapters/<provider>`, implement the core interface, import and execute `runAdapterContract` with provider-specific fixtures, register its factory in `apps/api/src/control/registry.ts`, add dedicated edge-case tests, then run the full monorepo CI. Real sandbox delivery and webhook verification are separate opt-in integration tests requiring secret credentials.
 
 ## Publishing gate
 

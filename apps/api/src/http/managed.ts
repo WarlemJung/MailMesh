@@ -1,12 +1,15 @@
+import { emailSchema,emailBodyLimit } from './email-schema.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { openControl, type ProviderKind } from '../control/store.js';
+import { openControl, type ProviderKind, type ProviderConfig } from '../control/store.js';
 import { openLedger } from '../storage/ledger.js';
-import { resend } from '@mailmesh/adapter-resend';
+import { openQueue } from '../storage/queue.js';
+import { openWebhookEvents } from '../storage/webhooks.js';
+import { registerWebhookRoutes,validWebhookSecret } from './webhooks.js';
 import { ProviderError } from '@mailmesh/core';
-import { brevo } from '@mailmesh/adapter-brevo';
-import { CircuitBreaker } from '../resilience/circuit.js';
+import { createAdapter, providerKinds } from '../control/registry.js';
+import { CircuitBreaker, AccountCooldown, parseRetryAfter } from '../resilience/circuit.js';
 import { AuthFailureLimiter } from '../resilience/auth-failures.js';
 
 const nameSchema = { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' };
@@ -16,13 +19,6 @@ const paramsEntity = { type: 'object', required: ['projectId', 'id'],
   properties: { projectId: uuidSchema, id: uuidSchema } };
 const object = (properties: Record<string, unknown>, required: string[]) =>
   ({ type: 'object', required, additionalProperties: false, properties });
-const email = { type: 'string', format: 'email', maxLength: 254 };
-const emailSchema = object({
-  from: email, to: { type: 'array', items: email, minItems: 1, maxItems: 50, uniqueItems: true },
-  subject: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[^\\r\\n]+$' },
-  text: { type: 'string', minLength: 1, maxLength: 100000 },
-  idempotencyKey: { type: 'string', pattern: '^[a-zA-Z0-9._/-]{1,128}$' },
-}, ['from','to','subject','text','idempotencyKey']);
 const digest = (v: string) => createHash('sha256').update(v).digest();
 const bearer = (header: string | undefined, key: string) =>
   timingSafeEqual(digest(header ?? ''), digest('Bearer ' + key));
@@ -36,7 +32,7 @@ export type ManagedOptions = {
   adapterFactory?: (kind: ProviderKind, token: string) => EmailProviderAdapter;
 };
 
-/** Opt-in control plane for single-host self-hosted installations. */
+/** Control plane for single-host self-hosted installations. */
 export function attachManagedRoutes(app: FastifyInstance, options: ManagedOptions) {
   if (options.adminKey.length < 32) throw new Error('MAILMESH_ADMIN_KEY must contain at least 32 characters');
   const masterKey = Buffer.from(options.masterKey, 'base64url');
@@ -44,16 +40,22 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const perMinute = options.perMinute ?? 60, daily = options.daily ?? 1000;
   if (![perMinute,daily].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid quotas');
   const store = openControl(options.controlDb, masterKey);
-  const ledger = openLedger(options.ledgerDb);
+  const ledger = openLedger(options.ledgerDb,masterKey);
+  const queue = openQueue(options.ledgerDb,masterKey);
+  const events=openWebhookEvents(options.ledgerDb,masterKey);
+  const webhookMetrics=registerWebhookRoutes(app,store,events);
   const breaker = new CircuitBreaker();
   const adminFailures = new AuthFailureLimiter();
   const projectFailures = new AuthFailureLimiter();
   app.decorate('managedReadiness', () => {
-    try { return ledger.ready() && Array.isArray(store.projects()); }
+    try { return ledger.ready() && queue.ready() && Array.isArray(store.projects()); }
     catch { return false; }
   });
-  app.addHook('onClose', async () => { store.close(); ledger.close(); });
-  const factory = options.adapterFactory ?? ((kind: ProviderKind, token: string) => kind === 'resend' ? resend(token) : brevo(token));
+
+  const factory = options.adapterFactory ?? createAdapter;
+  const accountCooldown = new AccountCooldown();
+  const routingMetrics = {accepted:0,replayed:0,uncertain:0,failovers:0,quotaExhausted:0};
+  const recipientCount = (m:EmailMessage)=>m.to.length+(m.cc?.length??0)+(m.bcc?.length??0);
   const failedAuthentication=(req:FastifyRequest,reply:FastifyReply,limiter:AuthFailureLimiter)=>{
     const retry=limiter.failure(req.ip);
     return retry ? reply.header('Retry-After',retry).code(429).send({error:'auth_rate_limited'})
@@ -82,6 +84,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     const providers=store.providers(req.params.projectId);
     if (!store.deactivateProject(req.params.projectId))
       return reply.code(404).send({error:'not_found'});
+    queue.cancelProject(req.params.projectId);
     for (const provider of providers) breaker.forget(String(provider.id));
     return reply.code(204).send();
   });
@@ -100,26 +103,78 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     schema: {params:paramsEntity},onRequest:onlyAdmin,
   }, async (req,reply) => store.revokeKey(req.params.projectId,req.params.id)
     ? reply.code(204).send() : reply.code(404).send({error:'not_found'}));
-  app.post<{Params:{projectId:string};Body:{kind:ProviderKind;priority:number;token:string}}>('/v1/admin/projects/:projectId/providers', {
+  const accountLimits={perMinute:{type:'integer',minimum:1,maximum:1000000},daily:{type:'integer',minimum:1,maximum:1000000000},monthly:{anyOf:[{type:'integer',minimum:1,maximum:1000000000},{type:'null'}]}};
+  const kindSchema={type:'string',enum:providerKinds};
+  const accountParams=object({accountId:{type:'string',minLength:1,maxLength:100}},['accountId']);
+  app.put<{Params:{accountId:string};Body:{kind:ProviderKind;secret:string}}>('/v1/admin/provider-accounts/:accountId/webhook',{
+    onRequest:onlyAdmin,schema:{params:accountParams,body:object({kind:kindSchema,secret:{type:'string',minLength:16,maxLength:256}},['kind','secret'])},
+  },async(req,reply)=>{
+    const {kind,secret}=req.body,{accountId}=req.params;
+    if(!store.accountMatches(accountId,kind))return reply.code(404).send({error:'not_found'});
+    if(!validWebhookSecret(kind,secret))return reply.code(400).send({error:'invalid_webhook_secret'});
+    try{store.setWebhookSecret(accountId,secret);return reply.code(204).send();}
+    catch{return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.delete<{Params:{accountId:string}}>('/v1/admin/provider-accounts/:accountId/webhook',{
+    onRequest:onlyAdmin,schema:{params:accountParams},
+  },async(req,reply)=>{
+    try{return store.deleteWebhookSecret(req.params.accountId)?reply.code(204).send():reply.code(404).send({error:'not_found'});}
+    catch{return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get('/v1/admin/provider-kinds',{onRequest:onlyAdmin},async()=>({kinds:providerKinds}));
+  app.get('/v1/admin/provider-accounts',{onRequest:onlyAdmin},async()=>({accounts:store.accounts(),usage:ledger.accountUsage()}));
+  app.post<{Body:{kind:ProviderKind;name:string;perMinute:number;daily:number;monthly?:number|null}}>('/v1/admin/provider-accounts',{
+    onRequest:onlyAdmin,schema:{body:object({kind:kindSchema,name:nameSchema,...accountLimits},['kind','name','perMinute','daily'])},
+  },async(req,reply)=>reply.code(201).send(store.addAccount(req.body.kind,req.body.name.trim(),req.body.perMinute,req.body.daily,req.body.monthly)));
+  app.patch<{Params:{id:string};Body:{perMinute:number;daily:number;monthly?:number|null}}>('/v1/admin/provider-accounts/:id',{
+    onRequest:onlyAdmin,schema:{params:object({id:{type:'string',maxLength:100}},['id']),body:object(accountLimits,['perMinute','daily'])},
+  },async(req,reply)=>{
+    const updated=store.updateAccount(req.params.id,req.body.perMinute,req.body.daily,req.body.monthly);
+    return updated?reply.send(updated):reply.code(404).send({error:'not_found'});
+  });
+  app.get('/v1/admin/provider-credentials',{onRequest:onlyAdmin},async()=>({credentials:store.credentials()}));
+  app.post<{Body:{accountId:string;token:string}}>('/v1/admin/provider-credentials',{
+    onRequest:onlyAdmin,schema:{body:object({accountId:{type:'string',minLength:1,maxLength:100},token:{type:'string',minLength:8,maxLength:2000}},['accountId','token'])},
+  },async(req,reply)=>{
+    const credential=store.addCredential(req.body.accountId,req.body.token);
+    return credential?reply.code(201).send(credential):reply.code(404).send({error:'not_found'});
+  });
+  app.delete<{Params:{id:string}}>('/v1/admin/provider-credentials/:id',{
+    onRequest:onlyAdmin,schema:{params:object({id:uuidSchema},['id'])},
+  },async(req,reply)=>{
+    if(!store.disableCredential(req.params.id))return reply.code(404).send({error:'not_found'});
+    for(const id of store.credentialBindings(req.params.id))breaker.forget(id);
+    return reply.code(204).send();
+  });
+  app.post<{Params:{projectId:string};Body:{credentialId:string;priority:number;weight?:number}}>('/v1/admin/projects/:projectId/provider-links',{
+    onRequest:onlyAdmin,schema:{params:paramsProject,body:object({credentialId:uuidSchema,priority:{type:'integer',minimum:0,maximum:10000},weight:{type:'integer',minimum:1,maximum:100}},['credentialId','priority'])},
+  },async(req,reply)=>{
+    const binding=store.attachCredential(req.params.projectId,req.body.credentialId,req.body.priority,req.body.weight);
+    return binding?reply.code(201).send(binding):reply.code(409).send({error:'credential_link_unavailable'});
+  });
+  app.get('/v1/admin/metrics',{onRequest:onlyAdmin},async()=>({routing:routingMetrics,webhooks:webhookMetrics,accounts:ledger.accountUsage(),circuits:breaker.snapshot(),accountCircuits:accountCooldown.snapshot()}));
+  app.post<{Params:{projectId:string};Body:{kind:ProviderKind;priority:number;token:string;accountId?:string;weight?:number}}>('/v1/admin/projects/:projectId/providers', {
     schema: {params:paramsProject, body:object({
-      kind:{type:'string',enum:['resend','brevo']},
+      kind:kindSchema,
+      accountId:{type:'string',minLength:1,maxLength:100},weight:{type:'integer',minimum:1,maximum:100},
       priority:{type:'integer',minimum:0,maximum:10000},
       token:{type:'string',minLength:8,maxLength:2000},
     },['kind','priority','token'])}, onRequest:onlyAdmin,
   }, async (req,reply) => {
-    const {kind,priority,token}=req.body;
-    const result=store.addProvider(req.params.projectId,kind,priority,token);
+    const {kind,priority,token,accountId=kind+':default',weight=1}=req.body;
+    if(!store.accountMatches(accountId,kind)) return reply.code(400).send({error:'invalid_provider_account'});
+    const result=store.addProvider(req.params.projectId,kind,priority,token,accountId,weight);
     return result ? reply.code(201).send(result) : reply.code(404).send({error:'not_found'});
   });
   app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/providers', {
     schema:{params:paramsProject}, onRequest:onlyAdmin,
   }, async (req,reply)=>store.projectExists(req.params.projectId)
     ? reply.send({providers:store.providers(req.params.projectId)}) : reply.code(404).send({error:'not_found'}));
-  app.patch<{Params:{projectId:string;id:string};Body:{priority:number}}>('/v1/admin/projects/:projectId/providers/:id', {
-    schema:{params:paramsEntity,body:object({priority:{type:'integer',minimum:0,maximum:10000}},['priority'])},
+  app.patch<{Params:{projectId:string;id:string};Body:{priority:number;weight?:number}}>('/v1/admin/projects/:projectId/providers/:id', {
+    schema:{params:paramsEntity,body:object({priority:{type:'integer',minimum:0,maximum:10000},weight:{type:'integer',minimum:1,maximum:100}},['priority'])},
     onRequest:onlyAdmin,
   },async(req,reply)=>{
-    const updated=store.updateProviderPriority(req.params.projectId,req.params.id,req.body.priority);
+    const updated=store.updateProviderPriority(req.params.projectId,req.params.id,req.body.priority,req.body.weight);
     return updated ? reply.send(updated) : reply.code(404).send({error:'not_found'});
   });
   app.delete<{Params:{projectId:string;id:string}}>('/v1/admin/projects/:projectId/providers/:id', {
@@ -164,77 +219,131 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     try {return {reconciliations:ledger.reconciliations(req.params.projectId)};}
     catch {return reply.code(503).send({error:'storage_unavailable'});}
   });
-  const authenticatedProjects = new WeakMap<FastifyRequest, string>();
-  app.post<{Body:EmailMessage}>('/v1/emails', {
-    schema:{body:emailSchema},
-    onRequest: async (req, reply) => {
-      const header=req.headers.authorization;
-      if (!header?.startsWith('Bearer ')) return failedAuthentication(req,reply,projectFailures);
-      let project;
-      try { project=store.resolveKey(header.slice(7)); }
-      catch { return reply.code(503).send({error:'storage_unavailable'}); }
-      if (!project) return failedAuthentication(req,reply,projectFailures);
-      projectFailures.success(req.ip);
-      authenticatedProjects.set(req,project.id);
-    },
-  },async (req,reply)=>{
-    const projectId=authenticatedProjects.get(req);
-    if (!projectId) return reply.code(401).send({error:'unauthorized'});
-    const message = {...req.body, idempotencyKey:scopedKey(projectId, req.body.idempotencyKey)};
+  app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/deliveries/attempts',{
+    schema:{params:paramsProject},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    if(!store.projectExists(req.params.projectId))return reply.code(404).send({error:'not_found'});
+    try {return {attempts:ledger.attempts(req.params.projectId)};}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  // One delivery engine for synchronous HTTP and the durable worker.
+  async function dispatch(projectId:string,message:EmailMessage,log:FastifyRequest['log'],jobId?:string) {
+    let status=200;
+    const headers:Record<string,string>={};
+    const reply={
+      code(value:number){status=value;return reply;},
+      header(name:string,value:string|number){headers[name]=String(value);return reply;},
+      send(payload:unknown){return {status,headers,payload};},
+    };
     // Replay must not depend on circuit health or current provider configuration.
     // This read-only lookup cannot create pending claims or consume quota.
     let previous;
-    try { previous=ledger.lookup(message); }
+    try { previous=ledger.lookup(message,projectId,jobId); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
-    if (previous.state==='accepted')
+    if (previous.state==='accepted') {
+      routingMetrics.replayed++;
       return reply.code(202).send({accepted:true,providerMessageId:previous.id,replayed:true});
+    }
     if (previous.state!=='missing')
       return reply.code(409).send({error:'idempotency_'+previous.state});
-    let providers;
+    let providers:ProviderConfig[];
     try { providers=store.activeProviders(projectId); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
     if (!providers.length) return reply.code(503).send({error:'no_provider'});
-    providers = providers.filter(p => breaker.isAvailable(p.id));
-    if (!providers.length) return reply.code(503).send({error:'all_provider_circuits_open'});
+    const retrySeconds=(candidates:ProviderConfig[])=>{
+      const waits=candidates.map(p=>Math.max(accountCooldown.retryAfter(p.accountId),breaker.retryAfter(p.id),ledger.accountRetry(p,recipientCount(message))));
+      // A cooldown may have expired while awaiting another upstream response.
+      // A now-eligible account should not inherit the slower account's wait.
+      return waits.length?Math.max(1,Math.min(...waits)):60;
+    };
+    const allProviders=providers;
+    providers = providers.filter(p => breaker.isAvailable(p.id) && accountCooldown.isAvailable(p.accountId));
+    if (!providers.length) {
+      const cooldowns=allProviders.map(p=>accountCooldown.retryAfter(p.accountId)).filter(n=>n>0);
+      if(cooldowns.length) return reply.header('Retry-After',retrySeconds(allProviders)).code(429).send({error:'provider_rate_limit'});
+      return reply.code(503).send({error:'all_provider_circuits_open'});
+    }
     let claim;
-    try { claim=ledger.claim(message,perMinute,daily,projectId); }
+    try { claim=ledger.claim(message,perMinute,daily,projectId,jobId); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
     if (claim.state==='limited') return reply.header('Retry-After',claim.retry).code(429).send({error:claim.reason});
-    if (claim.state==='accepted') return reply.code(202).send({accepted:true,providerMessageId:claim.id,replayed:true});
+    if (claim.state==='accepted') {routingMetrics.replayed++; return reply.code(202).send({accepted:true,providerMessageId:claim.id,replayed:true});}
     if (claim.state!=='new') return reply.code(409).send({error:'idempotency_'+claim.state});
-    let safeError='provider_unavailable', retryAfter=60, sawRateLimit=false;
-    for(const provider of providers){
+    let safeError='provider_unavailable', sawRateLimit=false;
+    const tried=new Set<string>(),configurationRejected=new Set<string>();
+    while (true) {
+      let reservation;
+      try {
+        // Reload after every definitive rejection so administrative disable/priority
+        // updates are respected before starting the next network request.
+        const candidates=store.activeProviders(projectId).filter(p=>!tried.has(p.id) &&
+          breaker.isAvailable(p.id) && accountCooldown.isAvailable(p.accountId));
+        if (!candidates.length) break;
+        reservation=ledger.reserveProvider(candidates,recipientCount(message),claim.attemptId,projectId);
+      } catch {
+        try {claim.reject();} catch {return reply.code(503).send({error:'delivery_state_unconfirmed'});}
+        return reply.code(503).send({error:'storage_unavailable'});
+      }
+      if (!reservation.provider) {
+        routingMetrics.quotaExhausted++;
+        sawRateLimit=true;
+        break;
+      }
+      const provider=reservation.provider;
+      if(tried.size) routingMetrics.failovers++;
+      tried.add(provider.id);
+      // Availability was checked and reserved synchronously (no awaits in between).
+      const generation=breaker.generation(provider.id);
+      if(!breaker.tryAcquire(provider.id)) {
+        // Proven that no network request started. Keep conservative quota accounting,
+        // record a definitive skipped attempt, and consider other eligible providers.
+        try {claim.rejectedAttempt(reservation.dispatchId);} catch {return reply.code(503).send({error:'delivery_state_unconfirmed'});}
+        continue;
+      }
       try {
         const result=await factory(provider.kind,provider.token).send(message);
         if (!result.accepted) {
-          breaker.failure(provider.id);
-          req.log.warn({provider:provider.kind,providerId:provider.id}, 'provider did not confirm acceptance');
+          breaker.failure(provider.id,undefined,generation);
+          routingMetrics.uncertain++;
+          log.warn({provider:provider.kind,providerId:provider.id}, 'provider did not confirm acceptance');
+          try {claim.uncertain(reservation.dispatchId);} catch {return reply.code(503).send({error:'delivery_state_unconfirmed'});}
           return reply.code(502).send({error:'delivery_uncertain'});
         }
-        try { claim.accept(result.providerMessageId); }
+        breaker.success(provider.id,generation);
+        try { claim.accept(result.providerMessageId,reservation.dispatchId); }
         catch { return reply.code(503).send({error:'delivery_state_unconfirmed'}); }
-        breaker.success(provider.id);
-        req.log.info({provider:provider.kind,providerId:provider.id}, 'provider accepted email');
+        routingMetrics.accepted++;
+        log.info({provider:provider.kind,providerId:provider.id}, 'provider accepted email');
         return reply.code(202).send({...result,provider:provider.kind});
       } catch(err){
         if (err instanceof ProviderError && [400,422].includes(err.status)){
-          req.log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected invalid email');
-          try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
+          log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected invalid email');
+          breaker.success(provider.id,generation);
+          try {claim.rejectedAttempt(reservation.dispatchId,err.status);claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
           return reply.code(422).send({error:'provider_validation'});
         }
         if (err instanceof ProviderError && [401,403,429].includes(err.status)){
-          req.log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected email');
-          breaker.failure(provider.id);
+          log.warn({provider:provider.kind,providerId:provider.id,upstreamStatus:err.status}, 'provider rejected email');
+          if(err.status===429)breaker.success(provider.id,generation);
+          else breaker.failure(provider.id,undefined,generation);
+          try {claim.rejectedAttempt(reservation.dispatchId,err.status);} catch {return reply.code(503).send({error:'delivery_state_unconfirmed'});}
           if (err.status===429) {
             sawRateLimit=true;
-            if (err.retryAfter && /^\d{1,9}$/.test(err.retryAfter)) retryAfter=Number(err.retryAfter);
-          } else if (!sawRateLimit) safeError='provider_configuration';
+            const seconds=parseRetryAfter(err.retryAfter);
+            // All keys on the same upstream account share the cooldown.
+            accountCooldown.failure(provider.accountId,seconds*1000);
+          } else {
+            configurationRejected.add(provider.id);
+            if(!sawRateLimit)safeError='provider_configuration';
+          }
           continue; // A definitive rejection permits trying the next provider.
         }
-        req.log.warn({provider:provider.kind,providerId:provider.id,
+        log.warn({provider:provider.kind,providerId:provider.id,
           upstreamStatus:err instanceof ProviderError ? err.status : undefined,
           failureType:err instanceof Error ? err.name : 'unknown'}, 'provider outcome uncertain');
-        breaker.failure(provider.id);
+        breaker.failure(provider.id,undefined,generation);
+        routingMetrics.uncertain++;
+        try {claim.uncertain(reservation.dispatchId,err instanceof ProviderError?err.status:undefined);} catch {return reply.code(503).send({error:'delivery_state_unconfirmed'});}
         // Timeouts, 409 and 5xx may have sent the message; do NOT fall back.
         if (err instanceof Error && err.name==='TimeoutError')
           return reply.code(504).send({error:'provider_timeout'});
@@ -242,7 +351,116 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
       }
     }
     try {claim.reject();} catch {return reply.code(503).send({error:'storage_unavailable'});}
-    if (sawRateLimit) reply.header('Retry-After',retryAfter);
+    if (sawRateLimit){
+      try {reply.header('Retry-After',retrySeconds(store.activeProviders(projectId).filter(p=>!configurationRejected.has(p.id))));}
+      catch {return reply.code(503).send({error:'storage_unavailable'});}
+    }
     return reply.code(sawRateLimit?429:502).send({error:sawRateLimit?'provider_rate_limit':safeError});
+  }
+  const authenticatedProjects = new WeakMap<FastifyRequest,string>();
+  const authenticateProject=async(req:FastifyRequest,reply:FastifyReply)=>{
+    const header=req.headers.authorization;
+    if(!header?.startsWith('Bearer ')) return failedAuthentication(req,reply,projectFailures);
+    let project;
+    try {project=store.resolveKey(header.slice(7));}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+    if(!project) return failedAuthentication(req,reply,projectFailures);
+    projectFailures.success(req.ip);
+    authenticatedProjects.set(req,project.id);
+  };
+  app.post<{Body:EmailMessage}>('/v1/emails',{
+    schema:{body:emailSchema},bodyLimit:emailBodyLimit,onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId) return reply.code(401).send({error:'unauthorized'});
+    const result=await dispatch(projectId,{...req.body,idempotencyKey:scopedKey(projectId,req.body.idempotencyKey)},req.log);
+    for(const [name,value] of Object.entries(result.headers)) reply.header(name,value);
+    return reply.code(result.status).send(result.payload);
+  });
+  app.post<{Body:{idempotencyKey:string}}>('/v1/deliveries/status',{
+    schema:{body:object({idempotencyKey:{type:'string',pattern:'^[a-zA-Z0-9._/-]{1,128}$'}},['idempotencyKey'])},onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId)return reply.code(401).send({error:'unauthorized'});
+    try{
+      const key=scopedKey(projectId,req.body.idempotencyKey),delivery=ledger.inspect(key);
+      if(!delivery)return reply.code(404).send({error:'not_found'});
+      const claim=ledger.acceptedClaimId(key);
+      return {...delivery,events:claim?events.eventsForAttempt(projectId,claim):[]};
+    }catch{return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.post<{Body:EmailMessage}>('/v1/email-jobs',{
+    schema:{body:emailSchema},bodyLimit:emailBodyLimit,onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId) return reply.code(401).send({error:'unauthorized'});
+    try {
+      const result=queue.enqueue(projectId,{...req.body,idempotencyKey:scopedKey(projectId,req.body.idempotencyKey)});
+      if(result.kind==='conflict') return reply.code(409).send({error:'idempotency_conflict'});
+      if(result.kind==='pending') return reply.code(409).send({error:'idempotency_pending'});
+      if(result.kind==='full') return reply.header('Retry-After',60).code(429).send({error:'queue_full'});
+      return reply.code(202).send({...result.job,replayed:result.replayed});
+    } catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get<{Params:{id:string}}>('/v1/email-jobs/:id',{
+    schema:{params:object({id:uuidSchema},['id'])},onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId) return reply.code(401).send({error:'unauthorized'});
+    try {const job=queue.status(projectId,req.params.id);return job?reply.send(job):reply.code(404).send({error:'not_found'});}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/email-jobs',{
+    schema:{params:paramsProject},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    if(!store.projectExists(req.params.projectId)) return reply.code(404).send({error:'not_found'});
+    try {return {jobs:queue.list(req.params.projectId)};}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  let active:Promise<void>|undefined;
+  let timer:ReturnType<typeof setInterval>|undefined;
+  let closing=false;
+  async function processJob(){
+    const job=queue.take();
+    if(!job) return;
+    try {
+      const projectId=String(job.project_id);
+      if(!store.projects().some(p=>p.id===projectId&&Number(p.active)===1)){
+        queue.finish(job,'dead','project_deactivated');return;
+      }
+      const result=await dispatch(projectId,queue.decrypt(job),app.log,String(job.id));
+      const payload=result.payload as {error?:string;providerMessageId?:string};
+      if(result.status===202&&typeof payload.providerMessageId==='string'){
+        queue.finish(job,'accepted',null,payload.providerMessageId);return;
+      }
+      const error=payload.error??'delivery_state_unconfirmed';
+      // Only outcomes explicitly known not to have dispatched may be retried.
+      const retryable=(result.status===429&&error!=='auth_rate_limited')||
+        ['no_provider','all_provider_circuits_open','provider_unavailable'].includes(error);
+      if(retryable&&Number(job.attempts)<5){
+        const retryAfter=Number(result.headers['Retry-After']??0);
+        const delay=Math.max(2**Number(job.attempts),Number.isFinite(retryAfter)?Math.ceil(retryAfter):0);
+        queue.finish(job,'queued',error,null,delay);return;
+      }
+      const definitive=retryable||['provider_validation','provider_configuration','idempotency_conflict'].includes(error);
+      queue.finish(job,definitive?'dead':'uncertain',error);
+    } catch {
+      // Never requeue a job after an unexpected exception.
+      queue.finish(job,'uncertain','delivery_state_unconfirmed');
+    }
+  }
+  const tick=()=>{
+    if(closing||active) return;
+    active=processJob().catch(()=>{app.log.error('email queue processing failed');}).finally(()=>{active=undefined;});
+  };
+  app.addHook('onReady',async()=>{
+    timer=setInterval(tick,250);
+    timer.unref();
+  });
+  app.addHook('onClose',async()=>{
+    closing=true;
+    if(timer) clearInterval(timer);
+    await active;
+    events.close();queue.close();store.close();ledger.close();
   });
 }

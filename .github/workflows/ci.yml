@@ -12,8 +12,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # checkout@v4 treats 64-character SHA-256 commit IDs as branch names.
+          # Fetch history by the branch ref and pin the event commit explicitly below.
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           ref: ${{ github.head_ref || github.ref_name }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify and pin event commit
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git cat-file -e "$EXPECTED_COMMIT^{commit}"
+          git checkout --detach "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -22,6 +33,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm --filter @mailmesh/api soak 3 10
       - run: pnpm audit --audit-level high
       - run: pnpm dashboard:typecheck
       - run: pnpm dashboard:build
@@ -32,11 +44,13 @@ jobs:
           docker run -d --name mailmesh-runtime-smoke \
             --tmpfs /data:uid=1000,gid=1000 \
             -e HOST=0.0.0.0 -e MAILMESH_DB=/data/mailmesh.sqlite \
+            -e MAILMESH_ADMIN_KEY=ci-only-admin-key-not-for-production \
+            -e MAILMESH_MASTER_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
             mailmesh:ci
           trap 'docker rm -f mailmesh-runtime-smoke >/dev/null 2>&1 || true' EXIT
           ready=0
           for attempt in $(seq 1 25); do
-            if docker exec mailmesh-runtime-smoke node -e "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
+            if docker exec mailmesh-runtime-smoke node -e "fetch('http://127.0.0.1:3000/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
               ready=1
               break
             fi
@@ -45,3 +59,34 @@ jobs:
           if [ "$ready" != 1 ]; then docker logs mailmesh-runtime-smoke; exit 1; fi
           docker stop --time 15 mailmesh-runtime-smoke
           test "$(docker inspect --format '{{.State.ExitCode}}' mailmesh-runtime-smoke)" = 0
+
+  operational-soak:
+    # Run once on branch pushes or on PRs originating from forks.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # checkout@v4 treats 64-character SHA-256 commit IDs as branch names.
+          # Fetch history by the branch ref and pin the event commit explicitly below.
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.head_ref || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and pin event commit
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git cat-file -e "$EXPECTED_COMMIT^{commit}"
+          git checkout --detach "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @mailmesh/api soak 600 10

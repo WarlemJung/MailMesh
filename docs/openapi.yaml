@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: MailMesh Managed API
   version: 0.1.0
-  description: Experimental single-host email orchestration. 202 indicates provider acceptance, not delivery.
+  description: Experimental single-host email orchestration. 202 indicates provider acceptance on synchronous sends or durable enqueue/replay on email jobs, not delivery.
 servers:
   - url: http://127.0.0.1:3000
 components:
@@ -15,29 +15,195 @@ components:
       type: http
       scheme: bearer
       description: Revocable project API key starting with mm_
-    legacy:
-      type: http
-      scheme: bearer
-      description: MAILMESH_API_KEY protects the legacy metrics and email endpoints
   schemas:
     Email:
       type: object
       additionalProperties: false
-      required: [from, to, subject, text, idempotencyKey]
+      description: Encoded JSON must not exceed 4 MiB (4194304 bytes), independently of character limits.
+      required: [from, to, subject, idempotencyKey]
+      anyOf: [{required: [text]}, {required: [html]}]
       properties:
         from:
           type: string
           format: email
+          maxLength: 254
         to:
           type: array
           minItems: 1
           maxItems: 50
           uniqueItems: true
-          items: {type: string, format: email}
-        subject: {type: string, minLength: 1, maxLength: 255}
+          items: {type: string, format: email, maxLength: 254}
+        subject: {type: string, minLength: 1, maxLength: 255, pattern: '^[^\r\n]+$'}
         text: {type: string, minLength: 1, maxLength: 100000}
+        html: {type: string, minLength: 1, maxLength: 500000}
+        replyTo: {type: string, format: email, maxLength: 254}
+        cc: {type: array, minItems: 1, maxItems: 50, uniqueItems: true, items: {type: string, format: email, maxLength: 254}}
+        bcc: {type: array, minItems: 1, maxItems: 50, uniqueItems: true, items: {type: string, format: email, maxLength: 254}}
         idempotencyKey: {type: string, pattern: '^[a-zA-Z0-9._/-]{1,128}$'}
+    EmailJob:
+      type: object
+      required: [jobId, state, attempts, availableAt, createdAt, updatedAt, error, providerMessageId]
+      properties:
+        jobId: {type: string, format: uuid}
+        state: {type: string, enum: [queued, processing, accepted, dead, uncertain]}
+        attempts: {type: integer, minimum: 0}
+        availableAt: {type: integer, description: Unix timestamp in seconds}
+        createdAt: {type: integer}
+        updatedAt: {type: integer}
+        error: {type: [string, 'null']}
+        providerMessageId: {type: [string, 'null']}
+        replayed: {type: boolean}
+    DeliveryEvent:
+      type: object
+      required: [type, recipientRef, occurredAt, receivedAt]
+      properties:
+        type: {type: string, enum: [sent, delivered, delayed, bounced, complained, failed, suppressed]}
+        recipientRef: {type: [string, 'null']}
+        occurredAt: {type: integer, description: Unix seconds}
+        receivedAt: {type: integer, description: Unix seconds}
 paths:
+  /v1/webhooks/{kind}/{accountId}:
+    parameters:
+      - {name: kind, in: path, required: true, schema: {type: string, enum: [resend, brevo]}}
+      - {name: accountId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 100}}
+    post:
+      operationId: ingestProviderWebhook
+      description: Resend requires Svix signature headers; Brevo requires the configured Authorization Bearer secret. No project API key.
+      parameters:
+        - {name: svix-id, in: header, schema: {type: string}}
+        - {name: svix-timestamp, in: header, schema: {type: string}}
+        - {name: svix-signature, in: header, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {}
+      responses:
+        '200': {description: 'Event durably recorded, duplicate or unsupported type acknowledged'}
+        '400': {description: Invalid event}
+        '401': {description: Invalid webhook authentication}
+        '429': {description: Excess invalid webhook authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+        '413': {description: Payload too large}
+        '503': {description: Storage unavailable}
+  /v1/admin/provider-accounts/{accountId}/webhook:
+    parameters:
+      - {name: accountId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 100}}
+    put:
+      operationId: setAccountWebhookSecret
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, secret]
+              properties:
+                kind: {type: string, enum: [resend, brevo]}
+                secret: {type: string, minLength: 16, maxLength: 256, writeOnly: true}
+      responses:
+        '204': {description: Secret stored or rotated}
+        '400': {description: Invalid secret}
+        '401': {description: Unauthorized}
+        '404': {description: Account missing or wrong kind}
+        '503': {description: Storage unavailable}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+    delete:
+      operationId: revokeAccountWebhookSecret
+      security: [{admin: []}]
+      responses:
+        '204': {description: Secret revoked}
+        '401': {description: Unauthorized}
+        '404': {description: No configured secret}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/deliveries/status:
+    post:
+      operationId: getDeliveryStatus
+      security: [{project: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [idempotencyKey]
+              properties:
+                idempotencyKey: {type: string, pattern: '^[a-zA-Z0-9._/-]{1,128}$'}
+      responses:
+        '200':
+          description: Acceptance state and up to 100 observed delivery events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [accepted, pending]}
+                  phase: {type: string}
+                  providerMessageId: {type: [string, 'null']}
+                  createdAt: {type: integer}
+                  events: {type: array, items: {$ref: '#/components/schemas/DeliveryEvent'}}
+        '401': {description: Unauthorized}
+        '404': {description: Delivery not found in project}
+        '503': {description: Storage unavailable}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/email-jobs:
+    post:
+      operationId: enqueueEmail
+      security: [{project: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Email'}
+      responses:
+        '202':
+          description: Persisted in local queue or replayed; state accepted may reflect known synchronous acceptance.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmailJob'}
+        '400': {description: Validation error}
+        '401': {description: Unauthorized}
+        '409': {description: Different payload or unresolved synchronous request using the same key}
+        '413': {description: Encoded JSON exceeds 4 MiB}
+        '429': {description: Queue capacity or authentication limit}
+        '503': {description: Storage unavailable}
+  /v1/email-jobs/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getEmailJob
+      security: [{project: []}]
+      responses:
+        '200':
+          description: Project-scoped job metadata
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmailJob'}
+        '401': {description: Unauthorized}
+        '404': {description: Job not found in project}
+        '503': {description: Storage unavailable}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/projects/{projectId}/email-jobs:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listProjectEmailJobs
+      security: [{admin: []}]
+      responses:
+        '200':
+          description: Latest 100 jobs including dead and uncertain states
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobs: {type: array, items: {$ref: '#/components/schemas/EmailJob'}}
+        '401': {description: Unauthorized}
+        '404': {description: Project not found}
+        '503': {description: Storage unavailable}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /health:
     get:
       operationId: getHealth
@@ -47,15 +213,8 @@ paths:
     get:
       operationId: getReadiness
       responses:
-        '200': {description: Ready to serve managed or legacy email}
+        '200': {description: Ready to serve managed email}
         '503': {description: Readiness checks failed}
-  /metrics:
-    get:
-      operationId: getLegacyMetrics
-      security: [{legacy: []}]
-      responses:
-        '200': {description: Legacy email request counters}
-        '401': {description: Unauthorized}
   /v1/admin/circuits:
     get:
       operationId: getCircuits
@@ -63,12 +222,26 @@ paths:
       responses:
         '200': {description: Per-process circuit breaker snapshot}
         '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /dashboard:
     get:
       operationId: getDashboard
       responses:
         '200': {description: Administrative console}
         '503': {description: Dashboard not built}
+  /dashboard/:
+    get:
+      operationId: redirectDashboard
+      responses:
+        '308': {description: Redirect to /dashboard}
+  /dashboard/assets/{file}:
+    parameters:
+      - {name: file, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getDashboardAsset
+      responses:
+        '200': {description: Compiled JavaScript or CSS asset}
+        '404': {description: Asset absent or invalid}
   /v1/emails:
     post:
       operationId: sendEmail
@@ -83,8 +256,9 @@ paths:
         '400': {description: Validation error}
         '401': {description: Unauthorized}
         '409': {description: Idempotency pending or conflicting request}
+        '413': {description: Encoded JSON exceeds 4 MiB}
         '422': {description: Provider rejected message definitively}
-        '429': {description: Rate limit}
+        '429': {description: Rate limit, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
         '502': {description: Upstream uncertain outcome}
         '503': {description: Storage or providers unavailable}
         '504': {description: Upstream timed out; delivery may be uncertain}
@@ -94,6 +268,8 @@ paths:
       security: [{admin: []}]
       responses:
         '200': {description: Project list}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
     post:
       operationId: createProject
       security: [{admin: []}]
@@ -109,6 +285,8 @@ paths:
                 name: {type: string, minLength: 1, maxLength: 100, pattern: '\S'}
       responses:
         '201': {description: Project created}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/projects/{projectId}/keys:
     parameters:
       - name: projectId
@@ -120,6 +298,8 @@ paths:
       security: [{admin: []}]
       responses:
         '200': {description: Key metadata; secret not returned}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
     post:
       operationId: issueProjectKey
       security: [{admin: []}]
@@ -135,6 +315,8 @@ paths:
                 name: {type: string, minLength: 1, maxLength: 100, pattern: '\S'}
       responses:
         '201': {description: New key returned once}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/projects/{projectId}/keys/{id}:
     parameters:
       - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -145,6 +327,8 @@ paths:
       responses:
         '204': {description: Project key revoked}
         '404': {description: Key missing or revoked}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/projects/{projectId}/providers:
     parameters:
       - name: projectId
@@ -156,6 +340,8 @@ paths:
       security: [{admin: []}]
       responses:
         '200': {description: Providers metadata without secrets}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
     post:
       operationId: registerProvider
       security: [{admin: []}]
@@ -170,10 +356,14 @@ paths:
               properties:
                 kind: {type: string, enum: [resend, brevo]}
                 priority: {type: integer, minimum: 0, maximum: 10000}
+                accountId: {type: string, minLength: 1, maxLength: 100}
+                weight: {type: integer, minimum: 1, maximum: 100}
                 token: {type: string, minLength: 8, maxLength: 2000}
       responses:
         '201': {description: Provider added and credential encrypted}
 
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/projects/{projectId}/providers/{id}:
     parameters:
       - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -192,11 +382,13 @@ paths:
               required: [priority]
               properties:
                 priority: {type: integer, minimum: 0, maximum: 10000}
+                weight: {type: integer, minimum: 1, maximum: 100}
       responses:
         '200': {description: Updated provider metadata without the token}
         '400': {description: Invalid priority}
         '401': {description: Unauthorized}
-        '404': {description: Provider missing, disabled or owned by a different project}
+        '404': {description: 'Provider missing, disabled or owned by a different project'}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
     delete:
       operationId: disableProvider
       security: [{admin: []}]
@@ -204,6 +396,8 @@ paths:
         '204': {description: Provider disabled}
         '404': {description: Provider missing or disabled}
 
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/projects/{projectId}:
     parameters:
       - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -225,6 +419,7 @@ paths:
         '400': {description: Invalid project name}
         '401': {description: Unauthorized}
         '404': {description: Project not active or not found}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
     delete:
       operationId: deactivateProject
       summary: Soft-deactivate project; revokes the ability to authenticate all its existing project API keys
@@ -234,6 +429,7 @@ paths:
         '401': {description: Unauthorized}
         '404': {description: Project not active or not found}
 
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/projects/{projectId}/deliveries/inspect:
     parameters:
       - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -254,6 +450,8 @@ paths:
         '200': {description: Accepted or pending status}
         '404': {description: Project or delivery not found}
         '503': {description: Storage unavailable}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/projects/{projectId}/deliveries/reconcile:
     parameters:
       - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -274,11 +472,13 @@ paths:
                 providerMessageId: {type: string, minLength: 1, maxLength: 512}
                 confirmation: {type: string, const: I_HAVE_CHECKED_PROVIDER_RECORDS}
       responses:
-        '200': {description: Pending delivery reconciled with an audit record}
+        '200': {description: 'Uncertain delivery, uniquely associated dispatch attempt and linked uncertain job reconciled atomically with an audit record'}
         '400': {description: Missing providerMessageId for accepted decision}
         '404': {description: Project not found}
-        '409': {description: Delivery is not pending}
+        '409': {description: 'Delivery is not uncertain, related job is still processing, or attempt association is ambiguous'}
         '503': {description: Storage unavailable}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/projects/{projectId}/deliveries/reconciliations:
     parameters:
       - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -289,3 +489,146 @@ paths:
         '200': {description: Latest project reconciliation records}
         '404': {description: Project not found}
         '503': {description: Storage unavailable}
+
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/provider-kinds:
+    get:
+      operationId: listProviderKinds
+      security: [{admin: []}]
+      responses:
+        '200': {description: Registered adapter catalog}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/provider-accounts:
+    get:
+      operationId: listProviderAccounts
+      security: [{admin: []}]
+      responses:
+        '200': {description: Shared upstream accounts and current usage}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+    post:
+      operationId: createProviderAccount
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, name, perMinute, daily]
+              properties:
+                kind: {type: string, enum: [resend, brevo]}
+                name: {type: string, minLength: 1, maxLength: 100, pattern: '\S'}
+                perMinute: {type: integer, minimum: 1, maximum: 1000000}
+                daily: {type: integer, minimum: 1, maximum: 1000000000}
+                monthly: {type: [integer, 'null'], minimum: 1, maximum: 1000000000}
+      responses:
+        '201': {description: Account created}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/provider-accounts/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 100}}
+    patch:
+      operationId: updateProviderAccount
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [perMinute, daily]
+              properties:
+                perMinute: {type: integer, minimum: 1, maximum: 1000000}
+                daily: {type: integer, minimum: 1, maximum: 1000000000}
+                monthly: {type: [integer, 'null'], minimum: 1, maximum: 1000000000}
+      responses:
+        '200': {description: Account limits updated}
+        '404': {description: Account not found}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/provider-credentials:
+    get:
+      operationId: listProviderCredentials
+      security: [{admin: []}]
+      responses:
+        '200': {description: Credential metadata without secrets}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+    post:
+      operationId: createProviderCredential
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [accountId, token]
+              properties:
+                accountId: {type: string, minLength: 1, maxLength: 100}
+                token: {type: string, minLength: 8, maxLength: 2000}
+      responses:
+        '201': {description: Encrypted credential created}
+        '404': {description: Account not found}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/provider-credentials/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: disableProviderCredential
+      security: [{admin: []}]
+      responses:
+        '204': {description: Credential disabled globally}
+        '404': {description: Credential unavailable}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/projects/{projectId}/provider-links:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: linkProviderCredential
+      security: [{admin: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [credentialId, priority]
+              properties:
+                credentialId: {type: string, format: uuid}
+                priority: {type: integer, minimum: 0, maximum: 10000}
+                weight: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '201': {description: Project linked or disabled link reactivated with original ID}
+        '409': {description: Duplicate or unavailable credential link}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/metrics:
+    get:
+      operationId: getManagedMetrics
+      security: [{admin: []}]
+      responses:
+        '200': {description: Per-process routing and webhook counters and persistent account usage}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+  /v1/admin/projects/{projectId}/deliveries/attempts:
+    parameters:
+      - {name: projectId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listDispatchAttempts
+      security: [{admin: []}]
+      responses:
+        '200': {description: Recent dispatch states and upstream identifiers without email content}
+        '404': {description: Unknown project}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}

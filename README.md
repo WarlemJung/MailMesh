@@ -2,7 +2,7 @@
 
 **Experimental open-source self-hosted email API.** Node.js 24 / pnpm 9.15.4.
 
-Supports a legacy single-provider Resend endpoint `POST /emails` and an opt-in managed API `POST /v1/emails` with project-scoped keys, AES-256-GCM-encrypted provider secrets and deterministic Resend/Brevo routing.
+Supports the managed API `POST /v1/emails` with project-scoped keys, AES-256-GCM-encrypted provider secrets and hybrid priority/weighted least-used Resend/Brevo routing with account-wide budgets and reusable credentials.
 
 Start (cross-platform, without requiring `pnpm` in `PATH`):
 
@@ -16,7 +16,7 @@ corepack pnpm dashboard:build
 
 The root `test` and `typecheck` scripts invoke `corepack pnpm -r`, so they also work on Windows when the Corepack shim has not been enabled. On an environment with writable Node.js install directory, `corepack enable` optionally enables the `pnpm` command directly.
 
-**Documentation:** [Managed API](docs/managed-api.md), [Source architecture](docs/source-architecture.md). A `202` response is provider acceptance, not inbox delivery. **Not production ready.** Never store production secrets in Git.
+**Documentation:** [Managed API](docs/managed-api.md), [Source architecture](docs/source-architecture.md). `POST /v1/emails` returns 202 for provider acceptance, not inbox delivery; `POST /v1/email-jobs` returns 202 for durable local enqueue. **Not production ready.** Never store production secrets in Git.
 
 ## Roadmap
 
@@ -24,12 +24,17 @@ The root `test` and `typecheck` scripts invoke `corepack pnpm -r`, so they also 
 - [x] Resend adapter and durable local idempotency
 - [x] Brevo adapter and safe fallback after definitive rejection
 - [x] Per-project keys and encrypted provider credentials
+- [x] Shared upstream accounts and reusable credentials, priority tiers, weighted dispatch and persistent account quotas
+- [x] HTML, CC, BCC, Reply-To and fenced delivery reconciliation
+- [x] Persistent dispatch attempt history and managed metrics
 - [x] Mobile-first administrative console (Vite + TypeScript) at /dashboard
 - [ ] React component refactor and full self-service onboarding
-- [ ] Provider webhooks and delivery status
-- [ ] Distributed queue, PostgreSQL, durable job recovery
+- [x] Authenticated Resend/Brevo webhooks and project-scoped delivery event timeline
+- [ ] Live provider webhook homologation and dashboard integration
+- [x] Single-host encrypted durable queue, safe retries, DLQ and offline interruption recovery
+- [ ] Distributed queue and PostgreSQL
 - [x] Provider adapters extracted into pnpm workspace packages
 - [ ] Stable published SDK, adapter plugin registry and external compatibility tests
 - [ ] Benchmarks and production hardening
 
-The managed API is opt-in using `MAILMESH_MASTER_KEY` and `MAILMESH_ADMIN_KEY`. For the legacy API usage, see the implementation at `apps/api/src/http/app.ts`.
+Startup requires `MAILMESH_MASTER_KEY` and `MAILMESH_ADMIN_KEY`. Register provider credentials using the dashboard or admin API. The unversioned send and metrics routes were removed; use `/v1/emails` and `/v1/admin/metrics`.

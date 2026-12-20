@@ -2,11 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { EmailProviderAdapter } from '@mailmesh/core';
 import { buildApp } from './http/app.js';
 import { attachManagedRoutes } from './http/managed.js';
 import { ProviderError } from '@mailmesh/core';
+import { CircuitBreaker } from './resilience/circuit.js';
 import { brevo } from '@mailmesh/adapter-brevo';
 
 const ADMIN = 'admin-secret-with-more-than-thirty-two-characters';
@@ -282,6 +283,87 @@ describe('managed control plane',()=>{
     expect(result.json().error).toBe('provider_rate_limit');
     expect(calls).toEqual(['resend','brevo']);
   });
+  it('returns the earliest usable account Retry-After rather than the last 429',async()=>{
+    const {app}=setup(kind=>({id:kind,send:async()=>{throw new ProviderError(429,kind==='resend'?'5':'120');}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-token');
+    await addProvider(app,id,'brevo',1,'brevo-token');
+    const response=await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:sender});
+    expect(response.statusCode).toBe(429);
+    expect(Number(response.headers['retry-after'])).toBe(5);
+  });
+  it('advertises immediate retry when an earlier cooldown expires during a slower fallback',async()=>{
+    const now=Date.now();
+    const clock=vi.spyOn(Date,'now').mockReturnValue(now);
+    try{
+      const {app}=setup(kind=>({id:kind,send:async()=>{
+        if(kind==='resend')throw new ProviderError(429,'5');
+        clock.mockReturnValue(now+6000);throw new ProviderError(429,'120');
+      }}));
+      const id=await project(app),key=await issueKey(app,id);
+      await addProvider(app,id,'resend',0,'resend-token');
+      await addProvider(app,id,'brevo',1,'brevo-token');
+      const response=await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:sender});
+      expect(response.statusCode).toBe(429);
+      expect(Number(response.headers['retry-after'])).toBe(1);
+    }finally{clock.mockRestore();}
+  });
+  it('does not advertise early retry when the first account has exhausted local quota',async()=>{
+    const {app}=setup(kind=>({id:kind,send:async()=>{throw new ProviderError(429,kind==='resend'?'5':'120');}}));
+    const id=await project(app),key=await issueKey(app,id);
+    expect((await app.inject({method:'PATCH',url:'/v1/admin/provider-accounts/resend:default',headers:adminHeaders,payload:{perMinute:60,daily:1}})).statusCode).toBe(200);
+    await addProvider(app,id,'resend',0,'resend-token');
+    await addProvider(app,id,'brevo',1,'brevo-token');
+    const response=await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:sender});
+    expect(response.statusCode).toBe(429);
+    const untilMidnight=86400-Math.floor(Date.now()/1000)%86400;
+    expect(Number(response.headers['retry-after'])).toBeGreaterThanOrEqual(Math.min(Math.max(untilMidnight,5),120)-1);
+  });
+  it('records a skipped dispatch as definitive when breaker acquisition refuses before network I/O',async()=>{
+    const calls:string[]=[];
+    const {app}=setup(kind=>({id:kind,send:async()=>{calls.push(kind);return {accepted:true,providerMessageId:'ok'};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-token');
+    await addProvider(app,id,'brevo',1,'brevo-token');
+    const spy=vi.spyOn(CircuitBreaker.prototype,'tryAcquire').mockReturnValueOnce(false);
+    try{
+      const response=await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:sender});
+      expect(response.statusCode).toBe(202);
+      expect(calls).toEqual(['brevo']);
+      const attempts=(await app.inject({url:'/v1/admin/projects/'+id+'/deliveries/attempts',headers:adminHeaders})).json().attempts;
+      expect(attempts).toHaveLength(2);
+      expect(attempts).toContainEqual(expect.objectContaining({state:'rejected',upstream_status:null}));
+      expect(attempts).toContainEqual(expect.objectContaining({state:'accepted',upstream_message_id:'ok'}));
+    }finally{spy.mockRestore();}
+  });
+  it('supports worst-case escaped and multibyte UTF-8 data up to the configured JSON byte limit',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'large-message'})}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-token');
+    const headers={authorization:'Bearer '+key.token};
+    const payload={...sender,html:'😀'.repeat(280000)};
+    expect((await app.inject({method:'POST',url:'/v1/emails',headers,payload})).statusCode).toBe(202);
+    expect((await app.inject({method:'POST',url:'/v1/email-jobs',headers,payload:{...payload,idempotencyKey:'large-queue'}})).statusCode).toBe(202);
+    expect((await app.inject({method:'POST',url:'/v1/emails',headers,payload:{...sender,html:'x'.repeat(4*1024*1024)}})).statusCode).toBe(413);
+  });
+  it('reattaches a disabled link with its original identity, refuses duplicate active links and clears circuits on global disable',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>{throw Error('down');}}));
+    const id=await project(app),key=await issueKey(app,id);
+    const headers={authorization:'Bearer '+key.token};
+    const base='/v1/admin/projects/'+id;
+    const created=(await addProvider(app,id,'resend',0,'resend-token')).json();
+    const link=()=>app.inject({method:'POST',url:base+'/provider-links',headers:adminHeaders,payload:{credentialId:created.credentialId,priority:2,weight:3}});
+    expect((await link()).statusCode).toBe(409);
+    expect((await app.inject({method:'DELETE',url:base+'/providers/'+created.id,headers:adminHeaders})).statusCode).toBe(204);
+    const restored=await link();
+    expect(restored.statusCode).toBe(201);
+    expect(restored.json()).toMatchObject({id:created.id,priority:2,weight:3});
+    expect((await app.inject({method:'POST',url:'/v1/emails',headers,payload:sender})).statusCode).toBe(502);
+    expect((await app.inject({url:'/v1/admin/circuits',headers:adminHeaders})).json().circuits).toHaveLength(1);
+    expect((await app.inject({method:'DELETE',url:'/v1/admin/provider-credentials/'+created.credentialId,headers:adminHeaders})).statusCode).toBe(204);
+    expect((await app.inject({url:'/v1/admin/circuits',headers:adminHeaders})).json().circuits).toEqual([]);
+    expect((await link()).statusCode).toBe(409);
+  });
   it('cleans stale circuit entries when providers are disabled or projects deactivated',async()=>{
     const {app}=setup(kind=>({id:kind,send:async()=>{throw new ProviderError(401);}}));
     const id=await project(app),key=await issueKey(app,id);
@@ -381,6 +463,111 @@ describe('managed control plane',()=>{
     expect((await send(a.token,'alpha')).statusCode).toBe(202);
   });
 });
+describe('hybrid routing and delivery ownership',()=>{
+  const send=(app:ReturnType<typeof buildApp>,token:string,idempotencyKey:string,extra:Record<string,unknown>={})=>
+    app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+token},payload:{...sender,idempotencyKey,...extra}});
+  const admin=(app:ReturnType<typeof buildApp>,url:string,payload?:Record<string,unknown>)=>
+    app.inject({method:payload?'POST':'GET',url,headers:adminHeaders,...(payload?{payload}:{})});
+  it('cannot reconcile an in-flight reservation, and sends only once',async()=>{
+    let start!:()=>void, finish!:()=>void;
+    const running=new Promise<void>(resolve=>start=resolve), paused=new Promise<void>(resolve=>finish=resolve);
+    let calls=0;
+    const {app}=setup(()=>({id:'stub',send:async()=>{calls++;start();await paused;return {accepted:true,providerMessageId:'one'};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-test-token');
+    const first=send(app,key.token,'race');
+    await running;
+    try {
+      const base='/v1/admin/projects/'+id+'/deliveries';
+      expect((await admin(app,base+'/inspect',{idempotencyKey:'race'})).json().phase).toBe('processing');
+      for (const decision of ['not_accepted','accepted']) {
+        const response=await admin(app,base+'/reconcile',{idempotencyKey:'race',decision,providerMessageId:'manual',confirmation:'I_HAVE_CHECKED_PROVIDER_RECORDS'});
+        expect(response.statusCode).toBe(409);
+      }
+      expect((await send(app,key.token,'race')).json().error).toBe('idempotency_pending');
+    } finally {finish();}
+    expect((await first).statusCode).toBe(202);
+    expect((await send(app,key.token,'race')).json()).toMatchObject({replayed:true,providerMessageId:'one'});
+    expect(calls).toBe(1);
+  });
+  it('balances equal priority by weight and preserves higher-priority failover',async()=>{
+    const calls:string[]=[];
+    const {app}=setup(kind=>({id:kind,send:async()=>{calls.push(kind);return {accepted:true,providerMessageId:'msg-'+calls.length};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    const base='/v1/admin/projects/'+id+'/providers';
+    await admin(app,base,{kind:'resend',priority:0,weight:3,token:'resend-private-token'});
+    await admin(app,base,{kind:'brevo',priority:0,weight:1,token:'brevo-private-token'});
+    await admin(app,base,{kind:'brevo',priority:1,weight:100,token:'backup-private-token'});
+    const results=await Promise.all(Array.from({length:20},(_,i)=>send(app,key.token,'balance-'+i)));
+    expect(results.every(r=>r.statusCode===202)).toBe(true);
+    expect(calls.filter(k=>k==='resend')).toHaveLength(15);
+    expect(calls.filter(k=>k==='brevo')).toHaveLength(5);
+    expect((await admin(app,'/v1/admin/metrics')).json().routing.accepted).toBe(20);
+  });
+  it('shares account quota across projects and credentials, with independent account fallback',async()=>{
+    const calls:string[]=[];
+    const {app}=setup((kind,token)=>({id:kind,send:async()=>{calls.push(token);return {accepted:true,providerMessageId:'msg-'+calls.length};}}));
+    const a=await project(app,'a'),b=await project(app,'b'),ka=await issueKey(app,a),kb=await issueKey(app,b);
+    const account=(await admin(app,'/v1/admin/provider-accounts',{kind:'resend',name:'shared',perMinute:10,daily:2})).json().id;
+    const credential=(await admin(app,'/v1/admin/provider-credentials',{accountId:account,token:'shared-private-token'})).json().id;
+    for(const id of [a,b]) {
+      expect((await admin(app,'/v1/admin/projects/'+id+'/provider-links',{credentialId:credential,priority:0})).statusCode).toBe(201);
+    }
+    expect((await admin(app,'/v1/admin/projects/'+a+'/provider-links',{credentialId:credential,priority:0})).statusCode).toBe(409);
+    await admin(app,'/v1/admin/projects/'+b+'/providers',{kind:'resend',accountId:account,priority:0,token:'other-private-token'});
+    await addProvider(app,b,'brevo',1,'backup-private-token');
+    expect((await send(app,ka.token,'one')).statusCode).toBe(202);
+    expect((await send(app,kb.token,'two')).statusCode).toBe(202);
+    expect((await send(app,kb.token,'three')).json().provider).toBe('brevo');
+    expect((await send(app,ka.token,'four')).statusCode).toBe(429);
+    expect(calls).toHaveLength(3);
+    const data=await admin(app,'/v1/admin/provider-accounts');
+    expect(data.json().usage.find((u:{accountId:string})=>u.accountId===account).recipients).toBe(2);
+    expect((await admin(app,'/v1/admin/provider-credentials')).body).not.toContain('private-token');
+    expect((await app.inject({method:'DELETE',url:'/v1/admin/provider-credentials/'+credential,headers:adminHeaders})).statusCode).toBe(204);
+    expect((await send(app,ka.token,'five')).json().error).toBe('no_provider');
+  });
+  it('enforces monthly quota and persists per-attempt outcomes without message contents',async()=>{
+    let sent=0;
+    const {app}=setup(kind=>({id:kind,send:async()=>({accepted:true,providerMessageId:'id-'+(++sent)})}));
+    const id=await project(app),key=await issueKey(app,id);
+    const account=(await admin(app,'/v1/admin/provider-accounts',{kind:'resend',name:'monthly',perMinute:10,daily:10,monthly:1})).json().id;
+    await admin(app,'/v1/admin/projects/'+id+'/providers',{kind:'resend',accountId:account,priority:0,token:'monthly-secret-token'});
+    expect((await send(app,key.token,'one')).statusCode).toBe(202);
+    const blocked=await send(app,key.token,'two');
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+    const attempts=await admin(app,'/v1/admin/projects/'+id+'/deliveries/attempts');
+    expect(attempts.json().attempts).toMatchObject([{state:'accepted',upstream_message_id:'id-1'}]);
+    expect(attempts.body).not.toContain('Hello');
+    expect(attempts.body).not.toContain('monthly-secret-token');
+    const usage=(await admin(app,'/v1/admin/provider-accounts')).json().usage;
+    expect(usage.find((u:{accountId:string})=>u.accountId===account).monthly).toBe(1);
+  });
+  it('honors account cooldown and never retries another key on the same rate-limited account',async()=>{
+    const calls:string[]=[];
+    const {app}=setup((kind,token)=>({id:kind,send:async()=>{calls.push(token);if(kind==='resend')throw new ProviderError(429,'60');return {accepted:true,providerMessageId:'ok'};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-key-first');
+    await addProvider(app,id,'resend',0,'resend-key-second');
+    await addProvider(app,id,'brevo',1,'brevo-key-backup');
+    expect((await send(app,key.token,'first')).json().provider).toBe('brevo');
+    expect((await send(app,key.token,'next')).json().provider).toBe('brevo');
+    expect(calls.filter(x=>x.startsWith('resend'))).toHaveLength(1);
+  });
+  it('supports HTML-only content, includes all recipients in quota and fingerprints the richer content',async()=>{
+    let captured:unknown;
+    const {app}=setup(()=>({id:'stub',send:async m=>{captured=m;return {accepted:true,providerMessageId:'html'};}}),{daily:3});
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-token-html');
+    const payload={text:undefined,html:'<h1>Hello</h1>',cc:['cc@example.org'],bcc:['bcc@example.org'],replyTo:'reply@example.org'};
+    expect((await send(app,key.token,'html',payload)).statusCode).toBe(202);
+    expect(captured).toMatchObject({html:payload.html,cc:payload.cc,bcc:payload.bcc,replyTo:payload.replyTo});
+    expect((await send(app,key.token,'html',{...payload,html:'changed'})).json().error).toBe('idempotency_conflict');
+    expect((await send(app,key.token,'missing',{text:undefined})).statusCode).toBe(400);
+    expect((await send(app,key.token,'next')).json().error).toBe('daily_quota');
+  });
+});
 describe('Brevo adapter',()=>{
   it('sends mapped payload without exposing credential in body',async()=>{
     const calls:{url:string; init?:RequestInit}[]=[];
@@ -393,5 +580,50 @@ describe('Brevo adapter',()=>{
     expect(calls[0]?.url).toBe('https://api.brevo.com/v3/smtp/email');
     expect(JSON.parse(String(calls[0]?.init?.body)).textContent).toBe('Hello');
     expect(String(calls[0]?.init?.body)).not.toContain('test-secret');
+  });
+});
+
+
+describe('managed-only HTTP regression coverage',()=>{
+  it('rejects malformed payloads before invoking an adapter',async()=>{
+    let calls=0;
+    const {app}=setup(()=>({id:'stub',send:async()=>{calls++;return {accepted:true,providerMessageId:'ok'};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'test-provider-token');
+    const headers={authorization:'Bearer '+key.token};
+    for(const change of [{to:[]},{from:'invalid'},{subject:'a\nb'},{idempotencyKey:''},{extra:true}]){
+      expect((await app.inject({method:'POST',url:'/v1/emails',headers,payload:{...sender,...change}})).statusCode).toBe(400);
+    }
+    expect(calls).toBe(0);
+  });
+  it('shares reservations and quota across connections and replays after restart',async()=>{
+    const dir=mkdtempSync(join(tmpdir(),'mm-managed-restart-'));dirs.push(dir);
+    const masterKey=randomBytes(32).toString('base64url');
+    let calls=0,complete!:(value:{accepted:true;providerMessageId:string})=>void;
+    const start=()=>{
+      const app=buildApp();apps.push(app);
+      attachManagedRoutes(app,{adminKey:ADMIN,masterKey,controlDb:join(dir,'control.sqlite'),ledgerDb:join(dir,'ledger.sqlite'),daily:1,
+        adapterFactory:()=>({id:'stub',send:async()=>{calls++;return new Promise<{accepted:true;providerMessageId:string}>(resolve=>{complete=resolve;});}})});
+      return app;
+    };
+    const first=start(),second=start();
+    const id=await project(first),key=await issueKey(first,id);
+    await addProvider(first,id,'resend',0,'test-provider-token');
+    const headers={authorization:'Bearer '+key.token};
+    const send=(app:ReturnType<typeof buildApp>,payload=sender)=>app.inject({method:'POST',url:'/v1/emails',headers,payload});
+    const pending=send(first).then(response=>response);
+    try{
+      for(let i=0;i<100&&calls===0;i++)await new Promise(resolve=>setTimeout(resolve,10));
+      expect(calls).toBe(1);
+      expect((await send(second)).statusCode).toBe(409);
+    }finally{complete?.({accepted:true,providerMessageId:'original'});}
+    expect((await pending).statusCode).toBe(202);
+    await first.close();apps.splice(apps.indexOf(first),1);
+    await second.close();apps.splice(apps.indexOf(second),1);
+    const restarted=start();
+    expect((await send(restarted)).json()).toMatchObject({providerMessageId:'original',replayed:true});
+    expect((await send(restarted,{...sender,subject:'changed'})).statusCode).toBe(409);
+    expect((await send(restarted,{...sender,idempotencyKey:'another'})).statusCode).toBe(429);
+    expect(calls).toBe(1);
   });
 });

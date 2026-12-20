@@ -20,7 +20,7 @@ The administrator uses the mobile-first Vite/TypeScript console on /dashboard an
 
 ## Delivery semantics
 
-HTTP 202 means upstream provider acceptance, not final delivery. A request with the same idempotency key and payload within a project replays its accepted response. A changed payload conflicts.
+HTTP 202 on /v1/emails means upstream provider acceptance, not final delivery. On /v1/email-jobs it means durable local enqueue. A request with the same idempotency key and payload within a project replays its accepted response. A changed payload conflicts.
 
 Only definite upstream rejection may trigger another provider. Network timeouts, upstream 5xx, invalid provider responses and process crashes can leave a pending reservation, intentionally blocking new sends until investigated.
 
@@ -28,6 +28,6 @@ Reconciliation requires an administrator to inspect the provider records and exp
 
 ## Important current limitations
 
-The implementation is designed for one host sharing a persistent SQLite ledger. It has no distributed queue, PostgreSQL storage, per-project configurable quota plans, webhook-based final-delivery tracking, automatic key rotation or full disaster-recovery automation.
+The implementation is designed for one host sharing a persistent SQLite ledger. It has no distributed queue, PostgreSQL storage, per-project configurable quota plans, automatic key rotation or full disaster-recovery automation.
 
-The roadmap for distributed deployments includes PostgreSQL, a durable Redis/BullMQ queue with transactional outbox, delivery webhooks, key rotation, configurable tenant quota plans, observability, load tests and operational runbooks. These are not implemented yet.
+The roadmap for distributed deployments includes PostgreSQL, a durable Redis/BullMQ queue with transactional outbox, key rotation, configurable tenant quota plans, observability, load tests and operational runbooks. These are not implemented yet. The single-host queue and authenticated Resend/Brevo delivery event timeline are implemented; live callback validation is pending.
