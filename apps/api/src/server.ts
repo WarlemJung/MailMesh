@@ -1,3 +1,5 @@
+import {parseBackupConfig} from './storage/backup.js';
+import { parseBacklog, parseTrustedProxies } from './http/network.js';
 import { buildApp } from './http/app.js';
 import { attachManagedRoutes } from './http/managed.js';
 import { registerDashboard } from './http/dashboard-routes.js';
@@ -5,8 +7,10 @@ import { registerDashboard } from './http/dashboard-routes.js';
 const db = process.env.MAILMESH_DB?.trim() || 'mailmesh.sqlite';
 if (!process.env.MAILMESH_ADMIN_KEY || !process.env.MAILMESH_MASTER_KEY)
   throw new Error('Both MAILMESH_ADMIN_KEY and MAILMESH_MASTER_KEY are required');
-const app = buildApp({logging:true});
+const app = buildApp({logging:true,trustProxy:parseTrustedProxies(process.env.MAILMESH_TRUSTED_PROXIES)});
+const backup=parseBackupConfig(process.env);
 attachManagedRoutes(app,{
+  ...(backup?{backup}:{}),
   adminKey:process.env.MAILMESH_ADMIN_KEY,
   masterKey:process.env.MAILMESH_MASTER_KEY,
   controlDb:process.env.MAILMESH_CONTROL_DB?.trim() || db+'.control.sqlite',
@@ -29,5 +33,5 @@ const shutdown=(signal:'SIGTERM'|'SIGINT')=>{
 };
 process.once('SIGTERM',()=>shutdown('SIGTERM'));
 process.once('SIGINT',()=>shutdown('SIGINT'));
-await app.listen({ port, host });
+await app.listen({ port, host, backlog:parseBacklog(process.env.MAILMESH_LISTEN_BACKLOG) });
 

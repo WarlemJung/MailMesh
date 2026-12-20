@@ -90,7 +90,7 @@ export function openLedger(path: string,masterKey?:Buffer) {
     if(!job)return jobId?'pending':null;
     if(job.fingerprint!==queueFingerprint(masterKey,message))return 'conflict';
     if(jobId===job.id&&job.state==='processing')return null;
-    return 'pending';
+    return job.state==='dead'?'closed':'pending';
   };
   const scopeInit = db.prepare('INSERT OR IGNORE INTO usage_scopes(scope) VALUES (?)');
   const scopeRead = db.prepare('SELECT minute,attempts,day,recipients FROM usage_scopes WHERE scope=?');
@@ -225,6 +225,9 @@ export function openLedger(path: string,masterKey?:Buffer) {
         db.exec('COMMIT');
         return {retry} as const;
       } catch(error) {db.exec('ROLLBACK'); throw error;}
+    },
+    accountHasHistory(id:string){
+      return Boolean(db.prepare('SELECT 1 FROM provider_attempts WHERE account_id=? LIMIT 1').get(id)||db.prepare('SELECT 1 FROM webhook_events WHERE account_id=? LIMIT 1').get(id)||db.prepare('SELECT 1 FROM usage_scopes WHERE scope=?').get('provider-account:'+id));
     },
     accountUsage() {
       const now=Math.floor(Date.now()/1000);

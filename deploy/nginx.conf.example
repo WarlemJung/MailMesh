@@ -1,0 +1,25 @@
+# Example for a same-host Nginx (HTTP context). Replace server name and certificate paths.
+# Terminate TLS here; keep backend port published to loopback only.
+limit_req_zone $binary_remote_addr zone=mailmesh_webhook:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=mailmesh_api:10m rate=50r/s;
+server {
+    listen 443 ssl;
+    server_name mailmesh.example.org;
+    ssl_certificate /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+    limit_req_status 429;
+    client_max_body_size 4m;
+    proxy_set_header Host $host;
+    # Replace client-provided forwarding headers; never append untrusted values.
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    location /v1/webhooks/ {
+        client_max_body_size 256k;
+        limit_req zone=mailmesh_webhook burst=100 nodelay;
+        proxy_pass http://127.0.0.1:3000;
+    }
+    location / {
+        limit_req zone=mailmesh_api burst=100 nodelay;
+        proxy_pass http://127.0.0.1:3000;
+    }
+}

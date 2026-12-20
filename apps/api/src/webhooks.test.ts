@@ -52,6 +52,8 @@ describe('provider delivery webhooks',()=>{
     expect((await s.send()).statusCode).toBe(202);
     const result=(await s.status()).json();
     expect(result.events).toHaveLength(1);
+    const adminStatus=await s.app.inject({method:'POST',url:'/v1/admin/projects/'+s.a.id+'/deliveries/inspect',headers:adminHeaders,payload:{idempotencyKey:message.idempotencyKey}});
+    expect(adminStatus.json().events).toEqual(result.events);
     expect(result.events[0]).toMatchObject({type:'delivered',recipientRef:expect.stringMatching(/^[a-f0-9]{64}$/)});
     expect((await s.status(s.app,s.b.headers)).statusCode).toBe(404);
     const db=new DatabaseSync(s.ledgerDb);
@@ -128,4 +130,13 @@ describe('provider delivery webhooks',()=>{
     expect((await s.status()).json().events).toEqual([]);
     expect((await s.status(s.app,s.b.headers)).json().events).toEqual([]);
   });
+});
+
+it('rejects unsupported media without consuming webhook authentication budget',async()=>{
+  const s=await setup('resend');
+  for(let i=0;i<65;i++)expect((await s.app.inject({method:'POST',url:s.url,headers:{'content-type':'text/plain'},payload:'invalid'})).statusCode).toBe(415);
+  const raw=resendBody();
+  expect((await s.app.inject({method:'POST',url:s.url,headers:signed(s.secret,raw),payload:raw})).statusCode).toBe(200);
+  const metrics=(await s.app.inject({url:'/v1/admin/metrics',headers:adminHeaders})).json();
+  expect(metrics.webhooks.authFailures).toBe(0);
 });

@@ -82,6 +82,7 @@ paths:
         '200': {description: 'Event durably recorded, duplicate or unsupported type acknowledged'}
         '400': {description: Invalid event}
         '401': {description: Invalid webhook authentication}
+        '415': {description: Unsupported content type; JSON required}
         '429': {description: Excess invalid webhook authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
         '413': {description: Payload too large}
         '503': {description: Storage unavailable}
@@ -167,7 +168,7 @@ paths:
         '401': {description: Unauthorized}
         '409': {description: Different payload or unresolved synchronous request using the same key}
         '413': {description: Encoded JSON exceeds 4 MiB}
-        '429': {description: Queue capacity or authentication limit}
+        '429': {description: Queue capacity or authentication limit, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
         '503': {description: Storage unavailable}
   /v1/email-jobs/{id}:
     parameters:
@@ -176,6 +177,7 @@ paths:
       operationId: getEmailJob
       security: [{project: []}]
       responses:
+        '400': {description: Invalid job UUID}
         '200':
           description: Project-scoped job metadata
           content:
@@ -215,6 +217,23 @@ paths:
       responses:
         '200': {description: Ready to serve managed email}
         '503': {description: Readiness checks failed}
+  /v1/admin/backups:
+    get:
+      operationId: listBackups
+      security: [{admin: []}]
+      responses:
+        '200': {description: Backup configuration status and completed snapshot manifests without paths or secrets}
+        '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+    post:
+      operationId: createBackup
+      security: [{admin: []}]
+      responses:
+        '201': {description: Verified SQLite snapshot pair created}
+        '401': {description: Unauthorized}
+        '409': {description: Backup disabled}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+        '503': {description: Backup failed}
   /v1/admin/circuits:
     get:
       operationId: getCircuits
@@ -255,7 +274,7 @@ paths:
         '202': {description: Message accepted by the provider or replayed}
         '400': {description: Validation error}
         '401': {description: Unauthorized}
-        '409': {description: Idempotency pending or conflicting request}
+        '409': {description: 'Idempotency pending, conflicting, or closed terminal queue key'}
         '413': {description: Encoded JSON exceeds 4 MiB}
         '422': {description: Provider rejected message definitively}
         '429': {description: Rate limit, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
@@ -297,6 +316,8 @@ paths:
       operationId: listProjectKeys
       security: [{admin: []}]
       responses:
+        '400': {description: Invalid project UUID}
+        '404': {description: Project not found}
         '200': {description: Key metadata; secret not returned}
         '401': {description: Unauthorized}
         '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
@@ -314,6 +335,8 @@ paths:
               properties:
                 name: {type: string, minLength: 1, maxLength: 100, pattern: '\S'}
       responses:
+        '400': {description: Invalid UUID or body}
+        '404': {description: Project not found or inactive}
         '201': {description: New key returned once}
         '401': {description: Unauthorized}
         '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
@@ -325,6 +348,7 @@ paths:
       operationId: revokeProjectKey
       security: [{admin: []}]
       responses:
+        '400': {description: Invalid UUID}
         '204': {description: Project key revoked}
         '404': {description: Key missing or revoked}
         '401': {description: Unauthorized}
@@ -339,6 +363,8 @@ paths:
       operationId: listProjectProviders
       security: [{admin: []}]
       responses:
+        '400': {description: Invalid project UUID}
+        '404': {description: Project not found}
         '200': {description: Providers metadata without secrets}
         '401': {description: Unauthorized}
         '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
@@ -360,6 +386,8 @@ paths:
                 weight: {type: integer, minimum: 1, maximum: 100}
                 token: {type: string, minLength: 8, maxLength: 2000}
       responses:
+        '400': {description: Invalid UUID or body}
+        '404': {description: Project not found or inactive}
         '201': {description: Provider added and credential encrypted}
 
         '401': {description: Unauthorized}
@@ -393,6 +421,7 @@ paths:
       operationId: disableProvider
       security: [{admin: []}]
       responses:
+        '400': {description: Invalid UUID}
         '204': {description: Provider disabled}
         '404': {description: Provider missing or disabled}
 
@@ -544,6 +573,7 @@ paths:
               additionalProperties: false
               required: [perMinute, daily]
               properties:
+                name: {type: string, minLength: 1, maxLength: 100}
                 perMinute: {type: integer, minimum: 1, maximum: 1000000}
                 daily: {type: integer, minimum: 1, maximum: 1000000000}
                 monthly: {type: [integer, 'null'], minimum: 1, maximum: 1000000000}
@@ -551,6 +581,16 @@ paths:
         '200': {description: Account limits updated}
         '404': {description: Account not found}
         '401': {description: Unauthorized}
+        '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
+    delete:
+      operationId: deleteUnusedProviderAccount
+      security: [{admin: []}]
+      responses:
+        '204': {description: Unused account deleted}
+        '400': {description: Invalid account ID}
+        '401': {description: Unauthorized}
+        '404': {description: Account not found}
+        '409': {description: 'Default account or account with credentials, webhook configuration or delivery history'}
         '429': {description: Excess invalid authentication attempts, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /v1/admin/provider-credentials:
     get:

@@ -1,6 +1,6 @@
 # Dashboard — fluxo guiado (homologação)
 
-O frontend permanece Vite + TypeScript, sem novas dependências, e usa somente a API administrativa existente.
+O frontend permanece Vite + TypeScript, sem novas dependências, e usa somente a API administrativa/versionada.
 
 ## Navegação
 
@@ -43,7 +43,7 @@ Um resultado incerto continua exigindo inspeção ou reconciliação no backend;
 
 ## Prioridade e roteamento
 
-No painel **Provedores**, o administrador pode editar a prioridade de um provedor ativo sem recadastrar sua credencial (API PATCH autenticada). O formulário sugere a menor prioridade ativa, para distribuir carga entre provedores da mesma faixa. A prioridade maior permanece reservada para contingência. A lista de tipos e contas vem da API; o cadastro aceita peso entre 1 e 100. O gerenciamento completo de contas e vínculos reutilizáveis permanece disponível pela API administrativa. A alteração afeta somente os próximos envios; replays idempotentes não fazem novo roteamento.
+No painel **Provedores**, o administrador pode editar a prioridade de um provedor ativo sem recadastrar sua credencial (API PATCH autenticada). O formulário sugere a menor prioridade ativa, para distribuir carga entre provedores da mesma faixa. A prioridade maior permanece reservada para contingência. A lista de tipos e contas vem da API; o cadastro aceita peso entre 1 e 100. O painel permite editar peso e prioridade e vincular credenciais reutilizáveis. A alteração afeta somente os próximos envios; replays idempotentes não fazem novo roteamento.
 
 ## Gerenciamento de projetos
 
@@ -68,3 +68,9 @@ O editor de prioridade abaixo de 601 px tinha `flex-direction:column` com `flex-
 ## Acabamento final da homologação (2026-12-19)
 
 A legenda de projetos mostra `Projeto` com exatamente 1 projeto ativo e `Projetos` nos demais casos. A pista de navegação horizontal só é visível quando `scrollWidth > clientWidth + 1`, não apenas por largura do viewport: em 600 px sem transbordamento a mensagem deixa de aparecer. O cálculo é atualizado quando o painel troca de área e quando a janela é redimensionada. Testes unitários cobrem singular/plural e navegação que cabe/transborda. O comando raiz `corepack pnpm typecheck` / `corepack pnpm test` não exige mais que o executável `pnpm` esteja no PATH no Windows.
+
+## Painel operacional
+
+**Contas e credenciais** permite criar, renomear, editar cotas e excluir somente contas sem uso, ver consumo UTC, cadastrar/desativar credenciais globais e configurar/remover segredos de webhook. **Operações** mostra métricas, circuitos e cooldowns, últimas 100 entradas da fila/DLQ, tentativas e reconciliações por projeto (inclusive desativado), inspeção por chave original com eventos anonimizados, reconciliação confirmada e snapshots de backup. DLQ não tem botão de reenvio: payloads terminais foram apagados. Teste de envio também aceita fila, múltiplos destinatários, CC/BCC, Reply-To e HTML. O painel não armazena segredos no navegador. Logout repõe defaults de teste e limpa dados/segredos; HTTP 401 administrativo bloqueia a sessão. O aviso pode ser dispensado.
+
+A suíte de navegador `corepack pnpm --filter @mailmesh/api dashboard:smoke` exige Chrome/Chromium e usa adaptador simulado, sete larguras e seis vistas.

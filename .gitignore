@@ -7,3 +7,8 @@ dist/
 coverage/
 *.tsbuildinfo
 *.sqlite*
+
+backups/
+.partial-*/
+snapshot-*/
+RESTORE_REVIEW_REQUIRED

@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 
-export function buildApp({logging=false}={}) {
-  const app=Fastify({logger:logging,logController:new Fastify.LogController({disableRequestLogging:true}),requestIdHeader:false,ajv:{customOptions:{coerceTypes:false,removeAdditional:false}}});
+export function buildApp({logging=false,trustProxy=false}:{logging?:boolean;trustProxy?:false|string[]}={}) {
+  const app=Fastify({logger:logging,trustProxy,logController:new Fastify.LogController({disableRequestLogging:true}),requestIdHeader:false,ajv:{customOptions:{coerceTypes:false,removeAdditional:false}}});
   app.addHook('onRequest',async(_request,reply)=>{
     reply.header('X-Content-Type-Options','nosniff');
     reply.header('Referrer-Policy','no-referrer');

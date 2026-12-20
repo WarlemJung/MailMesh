@@ -11,3 +11,7 @@ describe('selectProvider', () => {
     expect(selectProvider([{id:'a',enabled:true,healthy:true,remainingQuota:0,priority:1}])).toBeNull();
   });
 });
+it('preserves the ProviderError class name for sanitized failure metadata',async()=>{
+  const {ProviderError}=await import('./index.js');
+  expect(new ProviderError(429).name).toBe('ProviderError');
+});

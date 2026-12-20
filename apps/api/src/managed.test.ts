@@ -627,3 +627,37 @@ describe('managed-only HTTP regression coverage',()=>{
     expect(calls).toBe(1);
   });
 });
+
+it('supports safe account management without deleting credential history',async()=>{
+  const {app}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'stub'})}));
+  const create=async(name:string)=>(await app.inject({method:'POST',url:'/v1/admin/provider-accounts',headers:adminHeaders,payload:{kind:'brevo',name,perMinute:10,daily:100,monthly:500}})).json().id as string;
+  const id=await create('Edit me'),path='/v1/admin/provider-accounts/'+id;
+  expect((await app.inject({method:'PATCH',url:path,headers:adminHeaders,payload:{name:'Renamed',perMinute:20,daily:200,monthly:null}})).json()).toMatchObject({name:'Renamed',per_minute:20,daily:200,monthly:null});
+  expect((await app.inject({method:'DELETE',url:path})).statusCode).toBe(401);
+  expect((await app.inject({method:'DELETE',url:path,headers:adminHeaders})).statusCode).toBe(204);
+  expect((await app.inject({method:'DELETE',url:path,headers:adminHeaders})).statusCode).toBe(404);
+  const protectedId=await create('Protected');
+  const credential=await app.inject({method:'POST',url:'/v1/admin/provider-credentials',headers:adminHeaders,payload:{accountId:protectedId,token:'fake-token-only'}});
+  expect(credential.statusCode).toBe(201);
+  await app.inject({method:'DELETE',url:'/v1/admin/provider-credentials/'+credential.json().id,headers:adminHeaders});
+  expect((await app.inject({method:'DELETE',url:'/v1/admin/provider-accounts/'+protectedId,headers:adminHeaders})).statusCode).toBe(409);
+  expect((await app.inject({method:'DELETE',url:'/v1/admin/provider-accounts/brevo:default',headers:adminHeaders})).statusCode).toBe(409);
+});
+it.each([400,422,429])('keeps two upstream failures through definitive HTTP %s',async(status)=>{
+  const send=vi.fn<EmailProviderAdapter['send']>()
+    .mockRejectedValueOnce(new ProviderError(500))
+    .mockRejectedValueOnce(new ProviderError(500))
+    .mockRejectedValueOnce(new ProviderError(status,'1'))
+    .mockRejectedValueOnce(new ProviderError(500));
+  const {app}=setup(()=>({id:'stub',send}));
+  const id=await project(app),key=await issueKey(app,id);
+  await addProvider(app,id,'resend',0,'stub-token');
+  const post=(n:number)=>app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:{...sender,idempotencyKey:'breaker-'+n}});
+  expect((await post(1)).statusCode).toBe(502);expect((await post(2)).statusCode).toBe(502);
+  expect((await post(3)).statusCode).toBe(status===429?429:422);
+  expect((await app.inject({url:'/v1/admin/circuits',headers:adminHeaders})).json().circuits[0].failures).toBe(2);
+  if(status===429)await new Promise(r=>setTimeout(r,1050));
+  expect((await post(4)).statusCode).toBe(502);
+  expect((await app.inject({url:'/v1/admin/circuits',headers:adminHeaders})).json().circuits[0]).toMatchObject({failures:3,open:true});
+  expect((await post(5)).statusCode).toBe(503);expect(send).toHaveBeenCalledTimes(4);
+});

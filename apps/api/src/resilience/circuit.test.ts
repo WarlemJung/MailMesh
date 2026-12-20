@@ -45,3 +45,17 @@ describe('CircuitBreaker',()=>{
     expect(cb.snapshot()).toEqual([]);
   });
 });
+it('preserves failures after definitive validation or rate-limit results and fences old probes',()=>{
+  let now=0;const cb=new CircuitBreaker(3,1000,()=>now);
+  const old=cb.generation('a');
+  cb.failure('a',1000,old);cb.failure('a',1000,old);
+  cb.releaseProbe('a',old);cb.releaseProbe('a',old);
+  expect(cb.snapshot()[0]?.failures).toBe(2);
+  cb.failure('a',1000,old);expect(cb.isAvailable('a')).toBe(false);
+  now=1001;expect(cb.tryAcquire('a')).toBe(true);
+  const probe=cb.generation('a');
+  cb.releaseProbe('a',old);expect(cb.isAvailable('a')).toBe(false);
+  cb.releaseProbe('a',probe);expect(cb.isAvailable('a')).toBe(true);
+  expect(cb.tryAcquire('a')).toBe(true);cb.success('a',cb.generation('a'));
+  expect(cb.snapshot()).toEqual([]);
+});

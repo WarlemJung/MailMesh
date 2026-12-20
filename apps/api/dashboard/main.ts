@@ -1,16 +1,20 @@
+import {createAdminUI} from './admin.js';
 import { createTestSendTracker } from './send-idempotency.js';
 import { projectCountLabel, navigationOverflows } from './ux-state.js';
 
 const testSend = createTestSendTracker();
 let noticeTimer: number | undefined;
 let testSendBusy = false;
+let loginBusy=false;
 type Project = { id: string; name: string; active: number };
-type Provider = { id: string; kind: string; priority: number; enabled: number; weight:number; accountId:string };
-type ProviderAccount = {id:string;kind:string;name:string};
+type Provider = { credentialId:string; id: string; kind: string; priority: number; enabled: number; weight:number; accountId:string };
+type ProviderAccount = {id:string;kind:string;name:string;per_minute:number;daily:number;monthly:number|null;webhookConfigured:number};
 let providerAccounts:ProviderAccount[]=[];
 type ProjectKey = { id: string; name: string; revoked: number };
 type SendResult = { accepted: boolean; provider?: string; providerMessageId: string; replayed?: boolean };
 let adminKey = '';
+let generatedKeyId = '';
+let sessionEpoch=0;
 let projects: Project[] = [];
 let selectedProject = '';
 let currentProviders: Provider[] = [];
@@ -25,6 +29,10 @@ function notice(message: string, error = false) {
   const translations: Record<string,string> = {
     unauthorized:'Chave inválida ou acesso não autorizado.',
     auth_rate_limited:'Muitas tentativas de acesso. Tente novamente após o intervalo indicado.',
+    account_in_use:'A conta está em uso ou possui histórico. Desative as credenciais para interromper novos envios.',
+    backup_failed:'Não foi possível criar ou consultar backups. Verifique o armazenamento do servidor.',
+    backup_disabled:'Backup desativado no servidor.',
+    credential_link_unavailable:'Credencial indisponível ou já vinculada.',
     no_provider:'Este projeto não possui provedor ativo.',
     provider_configuration:'Credencial do provedor rejeitada. Confira o token e o remetente verificado.',
     provider_rate_limit:'O provedor atingiu o limite de envio.',
@@ -33,6 +41,7 @@ function notice(message: string, error = false) {
     delivery_uncertain:'Resultado incerto: consulte o histórico do provedor antes de reenviar.',
     delivery_state_unconfirmed:'O aceite ocorreu, mas não foi possível confirmar o registro local.',
     all_provider_circuits_open:'Os provedores estão temporariamente indisponíveis.',
+    idempotency_closed:'Envio encerrado. A chave não pode ser reutilizada.',
     idempotency_pending:'Envio pendente: verifique o provedor antes de tentar novamente.',
     idempotency_conflict:'Esta chave de idempotência já foi usada com outra mensagem.',
     rate_limit:'Limite de mensagens por minuto atingido.',
@@ -40,7 +49,7 @@ function notice(message: string, error = false) {
     storage_unavailable:'Armazenamento indisponível. Verifique o serviço.',
     not_found:'Registro não encontrado ou indisponível.',
   };
-  el.textContent = translations[message] ?? message;
+  byId('notice-message').textContent = translations[message] ?? message;
   el.dataset.error = String(error);
   el.hidden = false;
   if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
@@ -50,8 +59,12 @@ async function json<T>(path: string, init: RequestInit = {}, key = adminKey): Pr
   const headers = new Headers(init.headers);
   headers.set('Authorization', 'Bearer ' + key);
   if (init.body !== undefined) headers.set('Content-Type', 'application/json');
-  const response = await fetch(path, { ...init, headers });
+  const epoch=sessionEpoch;
+  const response = await fetch(path, { ...init, headers, cache:'no-store' });
+  if(epoch!==sessionEpoch)throw new Error('Sessão encerrada.');
+  if(response.status===401 && path.startsWith('/v1/admin/')){lockDashboard();throw new Error('unauthorized');}
   const data: unknown = await response.json().catch(() => ({}));
+  if(epoch!==sessionEpoch && response.status!==401)throw new Error('Sessão encerrada.');
   if (!response.ok) {
     const code = data && typeof data === 'object' && 'error' in data ? String(data.error) : 'HTTP ' + response.status;
     throw new Error(code);
@@ -91,16 +104,17 @@ function updateNavigationHint() {
     !navigationOverflows(navigation.scrollWidth, navigation.clientWidth);
 }
 window.addEventListener('resize', updateNavigationHint);
-type ViewName = 'overview' | 'providers' | 'keys' | 'send';
+type ViewName = 'overview' | 'providers' | 'keys' | 'send' | 'accounts' | 'operations';
+const globalView=(view:ViewName)=>['overview','accounts','operations'].includes(view);
 let activeView: ViewName = 'overview';
 function showView(next: ViewName) {
-  activeView = selectedProject || next === 'overview' ? next : 'overview';
+  activeView = selectedProject || globalView(next) ? next : 'overview';
   document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(button => {
     const view = button.dataset.viewTarget as ViewName;
     const active = view === activeView;
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
-    button.disabled = view !== 'overview' && !selectedProject;
+    button.disabled = !globalView(view) && !selectedProject;
   });
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(panel => {
     panel.hidden = panel.dataset.view !== activeView;
@@ -108,7 +122,11 @@ function showView(next: ViewName) {
   updateNavigationHint();
 }
 document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(button => {
-  button.addEventListener('click', () => showView(button.dataset.viewTarget as ViewName));
+  button.addEventListener('click', () => {
+    const view=button.dataset.viewTarget as ViewName;showView(view);
+    if(view==='accounts')void execute(adminUI.loadAccounts);
+    if(view==='operations')void execute(adminUI.loadOperations);
+  });
 });
 
 function syncProjectHeader() {
@@ -120,6 +138,7 @@ function syncProjectHeader() {
 }
 async function loadProjects() {
   const allProjects = (await json<{projects: Project[]}>('/v1/admin/projects')).projects;
+  adminUI.setProjects(allProjects);
   projects = allProjects.filter(project=>Boolean(project.active));
   const inactive = allProjects.filter(project=>!project.active);
   byId('archived-projects').hidden = !inactive.length;
@@ -163,7 +182,7 @@ function syncAccountSelect() {
 }
 byId('provider-type').addEventListener('change',syncAccountSelect);
 function makeProviderRow(p: Provider, projectId: string): HTMLElement {
-  const row = record(p.kind.toUpperCase(),
+  const row = record(p.kind.toUpperCase()+' · '+(providerAccounts.find(a=>a.id===p.accountId)?.name??p.accountId),
     'Prioridade: ' + p.priority + ' • Peso: '+p.weight+' • ' + (p.enabled ? 'Ativo' : 'Desativado'),
     p.enabled ? 'Desativar' : 'Desativado', () => {
       if (!p.enabled || !window.confirm('Desativar este provedor? Novos envios deixarão de utilizá-lo.')) return;
@@ -177,9 +196,9 @@ function makeProviderRow(p: Provider, projectId: string): HTMLElement {
   const edit = document.createElement('button');
   edit.type = 'button';
   edit.className = 'ghost priority-toggle';
-  edit.textContent = 'Editar prioridade';
+  edit.textContent = 'Editar roteamento';
   edit.disabled = !p.enabled;
-  edit.setAttribute('aria-label','Editar prioridade de ' + p.kind.toUpperCase());
+  edit.setAttribute('aria-label','Editar roteamento de ' + p.kind.toUpperCase());
   const editor = document.createElement('form');
   editor.id = 'priority-editor-' + p.id;
   editor.className = 'priority-editor';
@@ -195,7 +214,7 @@ function makeProviderRow(p: Provider, projectId: string): HTMLElement {
   inputElement.required = true;
   inputElement.value = String(p.priority);
   const save = document.createElement('button');
-  save.type = 'submit'; save.textContent = 'Salvar prioridade';
+  save.type = 'submit'; save.textContent = 'Salvar roteamento';
   const cancel = document.createElement('button');
   cancel.type = 'button'; cancel.className = 'ghost'; cancel.textContent = 'Cancelar';
   cancel.addEventListener('click', () => {editor.hidden = true; edit.setAttribute('aria-expanded','false');});
@@ -206,7 +225,9 @@ function makeProviderRow(p: Provider, projectId: string): HTMLElement {
     edit.setAttribute('aria-expanded', String(!editor.hidden));
     if (!editor.hidden) inputElement.focus();
   });
-  editor.append(labelElement,inputElement,save,cancel);
+  const weightLabel=document.createElement('label');weightLabel.htmlFor='weight-'+p.id;weightLabel.textContent='Peso (1–100)';
+  const weight=document.createElement('input');weight.id=weightLabel.htmlFor;weight.type='number';weight.min='1';weight.max='100';weight.step='1';weight.required=true;weight.value=String(p.weight);
+  editor.append(labelElement,inputElement,weightLabel,weight,save,cancel);
   editor.addEventListener('submit', event => {
     event.preventDefault();
     const priority = Number(inputElement.value);
@@ -218,9 +239,9 @@ function makeProviderRow(p: Provider, projectId: string): HTMLElement {
       save.disabled = true;
       try {
         await json('/v1/admin/projects/' + projectId + '/providers/' + encodeURIComponent(p.id),
-          {method:'PATCH',body:JSON.stringify({priority})});
+          {method:'PATCH',body:JSON.stringify({priority,weight:Number(weight.value)})});
         await loadDetails();
-        notice('Prioridade atualizada. A nova ordem vale para os próximos envios.');
+        notice('Roteamento atualizado. A nova prioridade e peso valem para os próximos envios.');
       } finally {save.disabled = false;}
     });
   });
@@ -233,11 +254,12 @@ async function loadDetails() {
   if (!selectedProject) return;
   const expectedProject = selectedProject;
   const projectId = encodeURIComponent(selectedProject);
-  const [providerData, keyData, accountData, kindData] = await Promise.all([
+  const [providerData, keyData, accountData, kindData, credentialData] = await Promise.all([
     json<{providers: Provider[]}>(`/v1/admin/projects/${projectId}/providers`),
     json<{keys: ProjectKey[]}>(`/v1/admin/projects/${projectId}/keys`),
     json<{accounts:ProviderAccount[]}>('/v1/admin/provider-accounts'),
     json<{kinds:string[]}>('/v1/admin/provider-kinds'),
+    json<{credentials:{id:string;accountId:string;kind:string;enabled:number}[]}>('/v1/admin/provider-credentials'),
   ]);
   if (selectedProject !== expectedProject) return;
   const providers = byId('providers-list');
@@ -251,6 +273,7 @@ async function loadDetails() {
   }
   if(kindData.kinds.includes(previousKind))kindSelect.value=previousKind;
   syncAccountSelect();
+  adminUI.syncCredentialLinks(credentialData.credentials,providerAccounts,currentProviders.filter(p=>p.enabled).map(p=>p.credentialId));
   for (const p of currentProviders) providers.appendChild(makeProviderRow(p,projectId));
   const enabled = currentProviders.filter(p=>p.enabled);
   const suggested = enabled.length ? Math.min(...enabled.map(p=>p.priority)) : 0;
@@ -273,6 +296,7 @@ async function loadDetails() {
       if (k.revoked || !window.confirm('Revogar esta chave? A aplicação que utiliza essa chave perderá o acesso.')) return;
       void execute(async () => {
         await json(`/v1/admin/projects/${projectId}/keys/${encodeURIComponent(k.id)}`,{method:'DELETE'});
+        if(generatedKeyId===k.id)clearGeneratedKey();
         await loadDetails();
         notice('Chave API revogada.');
       });
@@ -296,8 +320,11 @@ async function execute(fn: () => Promise<void>): Promise<void> {
 }
 byId<HTMLFormElement>('login-form').addEventListener('submit', event => {
   event.preventDefault();
+  if(loginBusy)return;loginBusy=true;
   void execute(async () => {
+    try{
     const entered = value('admin-key').trim();
+    sessionEpoch++;
     if (!entered) return;
     adminKey = entered;
     try { await loadProjects(); }
@@ -309,21 +336,29 @@ byId<HTMLFormElement>('login-form').addEventListener('submit', event => {
     byId('welcome-intro').hidden = true;
     showView('overview');
     notice('Painel desbloqueado. A chave administrativa permanece apenas na memória desta aba.');
+    }finally{loginBusy=false;}
   });
 });
-byId('logout').addEventListener('click', () => {
+function clearGeneratedKey(){
+  generatedKeyId='';byId('secret-result').hidden=true;byId('generated-key').textContent='';
+}
+function lockDashboard(){
+  sessionEpoch++;clearGeneratedKey();adminUI.clear();
   adminKey = ''; selectedProject = ''; projects = []; currentProviders = []; providerAccounts=[];
   byId('gate').hidden = false;
   byId('app').hidden = true;
   byId('logout').hidden = true;
-  byId('secret-result').hidden = true;
-  byId('generated-key').textContent = '';
+  clearGeneratedKey();
   byId<HTMLInputElement>('send-key').value = '';
   testSend.clear();
   byId<HTMLInputElement>('provider-token').value = '';
   byId('welcome-intro').hidden = false;
-  for(const id of ['send-from','send-to','send-subject','send-text','rename-project-name',
-    'project-name','key-name','admin-key']) byId<HTMLInputElement>(id).value = '';
+  for(const id of ['send-from','send-to','rename-project-name',
+    'project-name','key-name','admin-key','send-reply','send-cc','send-bcc','send-html']) byId<HTMLInputElement>(id).value = '';
+  byId<HTMLSelectElement>('send-mode').value='sync';byId('send-receipt').textContent='';
+  byId<HTMLInputElement>('send-subject').value=byId<HTMLInputElement>('send-subject').defaultValue;
+  byId<HTMLTextAreaElement>('send-text').value=byId<HTMLTextAreaElement>('send-text').defaultValue;
+  document.querySelectorAll<HTMLDetailsElement>('details').forEach(details=>{details.open=false;});
   for(const id of ['providers-list','keys-list','archived-list']) byId(id).replaceChildren();
   byId<HTMLSelectElement>('projects').replaceChildren();
   byId('active-project-name').textContent = 'Escolha um projeto';
@@ -339,14 +374,15 @@ byId('logout').addEventListener('click', () => {
   byId('project-panels').hidden = true;
   showView('overview');
   notice('Painel bloqueado.');
-});
+}
+byId('logout').addEventListener('click',lockDashboard);
+byId('dismiss-notice').addEventListener('click',()=>{byId('notice').hidden=true;window.clearTimeout(noticeTimer);});
 byId<HTMLSelectElement>('projects').addEventListener('change', event => {
   selectedProject = (event.target as HTMLSelectElement).value;
   syncProjectHeader();
-  byId('secret-result').hidden = true;
-  byId('generated-key').textContent = '';
+  clearGeneratedKey();
   byId<HTMLInputElement>('send-key').value = '';
-  testSend.clear();
+  testSend.clear();byId('send-receipt').textContent='';
   void execute(loadDetails);
 });
 byId<HTMLFormElement>('rename-project').addEventListener('submit',event=>{
@@ -378,8 +414,7 @@ byId<HTMLButtonElement>('deactivate-project').addEventListener('click',()=>{
     await json('/v1/admin/projects/'+encodeURIComponent(id),{method:'DELETE'});
     selectedProject = '';
     testSend.clear();
-    byId('secret-result').hidden = true;
-    byId('generated-key').textContent = '';
+    clearGeneratedKey();
     byId<HTMLInputElement>('send-key').value = '';
     await loadProjects();
     showView('overview');
@@ -416,10 +451,11 @@ byId<HTMLFormElement>('new-provider').addEventListener('submit', event => {
 byId<HTMLFormElement>('new-key').addEventListener('submit', event => {
   event.preventDefault();
   void execute(async()=>{
-    const result = await json<{token:string}>(`/v1/admin/projects/${encodeURIComponent(selectedProject)}/keys`,{
+    const result = await json<{id:string;token:string}>(`/v1/admin/projects/${encodeURIComponent(selectedProject)}/keys`,{
       method:'POST',body:JSON.stringify({name:value('key-name')}),
     });
     byId<HTMLInputElement>('key-name').value='';
+    generatedKeyId=result.id;
     byId('generated-key').textContent=result.token;
     byId('secret-result').hidden=false;
     await loadDetails();
@@ -444,13 +480,22 @@ byId<HTMLFormElement>('send-test').addEventListener('submit', event => {
     button.textContent = 'Enviando…';
     try {
       const projectKey = value('send-key');
-      const message = { from: value('send-from'), to: [value('send-to')],
-        subject: value('send-subject'), text: byId<HTMLTextAreaElement>('send-text').value };
+      const epoch=sessionEpoch,projectAtStart=selectedProject;
+      const split=(v:string)=>v.split(',').map(s=>s.trim()).filter(Boolean);
+      const message = { from: value('send-from'), to: split(value('send-to')),
+        subject: value('send-subject'), text: byId<HTMLTextAreaElement>('send-text').value,
+        ...(value('send-html')?{html:value('send-html')} : {}),...(value('send-reply')?{replyTo:value('send-reply')} : {}),
+        ...(value('send-cc')?{cc:split(value('send-cc'))}:{}),...(value('send-bcc')?{bcc:split(value('send-bcc'))}:{}) };
       const idempotencyKey = await testSend.idempotencyKey(selectedProject, projectKey, message);
-      const result = await json<SendResult>('/v1/emails', {
+      if(epoch!==sessionEpoch||projectAtStart!==selectedProject)return;
+      byId('send-receipt').textContent='Chave de idempotência: '+idempotencyKey;
+      const queued=value('send-mode')==='queue';
+      const result = await json<SendResult & {jobId?:string;state?:string}>(queued?'/v1/email-jobs':'/v1/emails', {
         method: 'POST', body: JSON.stringify({...message, idempotencyKey}),
       }, projectKey);
+      if(epoch!==sessionEpoch||projectAtStart!==selectedProject)return;
       testSend.confirmed();
+      if(queued){byId('send-receipt').textContent+=' · Job: '+result.jobId+' · Estado: '+result.state;notice('Mensagem registrada na fila. Acompanhe em Operações.');return;}
       notice('Mensagem aceita pelo provedor (' + (result.provider ?? 'não informado') +
         '), ID: ' + result.providerMessageId + '. A entrega final ainda não foi confirmada.');
     } finally {
@@ -460,3 +505,5 @@ byId<HTMLFormElement>('send-test').addEventListener('submit', event => {
     }
   });
 });
+
+const adminUI=createAdminUI(json,execute,notice,()=>selectedProject,loadDetails);

@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {performance,monitorEventLoopDelay} from 'node:perf_hooks';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {DatabaseSync} from 'node:sqlite';
+import {parseBacklog} from '../src/http/network.js';
 import {buildApp} from '../src/http/app.js';
 import {attachManagedRoutes} from '../src/http/managed.js';
 import type {EmailMessage} from '@mailmesh/core';
@@ -30,7 +31,7 @@ attachManagedRoutes(app,{ledgerDb,controlDb:join(directory,'control.sqlite'),adm
 const eventLoop=monitorEventLoopDelay({resolution:20});
 let db:DatabaseSync|undefined;
 try{
-  const base=await app.listen({host:'127.0.0.1',port:0});
+  const base=await app.listen({host:'127.0.0.1',port:0,backlog:parseBacklog()});
   async function post(url:string,token:string,payload:unknown,status:number|number[]){
     const started=performance.now();
     const response=await fetch(base+url,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
