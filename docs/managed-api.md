@@ -1,6 +1,6 @@
 # MailMesh — Managed API (experimental)
 
-The project control plane is **opt-in** and intended for **one self-hosted host**. It is not a SaaS, and it has not been certified for production use.
+The project control plane is required and intended for **one self-hosted host**. It is not a SaaS, and it has not been certified for production use.
 
 ## Configuration
 
@@ -16,7 +16,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 - `MAILMESH_CONTROL_DB`: absolute path to persistent control SQLite database.
 - `MAILMESH_DB`: absolute path to persistent delivery/idempotency SQLite database.
 
-Legacy `RESEND_API_KEY` applies to `POST /emails` only (with `MAILMESH_API_KEY`). No `BREVO_API_KEY` environment variable is currently consumed. The managed API always uses encrypted credentials registered under the project via the dashboard or admin API.
+Provider credentials are registered under the project via the dashboard or admin API, not via environment variables.
 
 Export the variables in your shell or your secret manager, then start with `pnpm --filter @mailmesh/api dev`.
 The example `.env.example` is **not** loaded automatically.
@@ -65,7 +65,7 @@ Response `202` means *accepted by the provider*, **not delivered**. Reusing the 
 
 Only definite provider rejections `401/403/429` trigger a next-provider attempt. On timeouts, `409`, `5xx`, crashes or network uncertainty, the idempotency record stays pending and **automatic fallback is prohibited** to avoid duplicate delivery. Pending states need manual reconciliation against provider records. Structured provider-rejection logs contain provider kind, provider ID and upstream HTTP status, but never the API token or provider response body.
 
-Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. The legacy /emails route retains its own global budget. A single-host durable job queue is available via the separate asynchronous API below. Webhooks, distributed clusters and guaranteed delivery are not implemented. There is an internal TypeScript client and a local administration dashboard, but no stable published npm SDK or public multi-tenant control plane. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
+Managed API recipient and per-minute budgets are per-project and atomic within the shared SQLite ledger. A single-host durable job queue is available via the separate asynchronous API below. Authenticated provider webhooks are supported; distributed clusters and guaranteed delivery are not implemented. There is an internal TypeScript client and a local administration dashboard, but no stable published npm SDK or public multi-tenant control plane. Operate only on a persistent single host until a durable distributed storage/queue implementation is available.
 
 ## Admin endpoints
 
@@ -134,9 +134,9 @@ All routes require the admin bearer key.
 | GET /v1/admin/metrics | — (process counters and persistent account usage) |
 | GET /v1/admin/projects/:projectId/deliveries/attempts | — (100 latest dispatch attempts, no email content or token) |
 
-For backwards compatibility, POST /v1/admin/projects/:projectId/providers creates a credential and a link in one transaction. Optional fields: accountId (defaults to KIND:default), weight (defaults to 1). PATCH .../providers/:id accepts priority and optional weight. Disabling a binding does not disable other projects' links; disable the global credential to exclude all links.
+For convenience, POST /v1/admin/projects/:projectId/providers creates a credential and a link in one transaction. Optional fields: accountId (defaults to KIND:default), weight (defaults to 1). PATCH .../providers/:id accepts priority and optional weight. Disabling a binding does not disable other projects' links; disable the global credential to exclude all links.
 
-Default accounts have locally selected limits of 60 attempts/min and 1,000 recipients/day, **not verified service plan limits**. Set them to match your actual provider plan before use. Monthly is optional and nullable; omitted on PATCH means unchanged. Limits use UTC fixed windows (minute/day/calendar month) and conservatively count all dispatch attempts including definitive rejections and CC/BCC recipients. Upstream Retry-After cools down the whole account in memory. Cooldowns and circuit breaker state reset on restart; persistent limits do not. Legacy /emails remains a separate budget and must not use the same upstream account in parallel if you rely on managed accounting.
+Default accounts have locally selected limits of 60 attempts/min and 1,000 recipients/day, **not verified service plan limits**. Set them to match your actual provider plan before use. Monthly is optional and nullable; omitted on PATCH means unchanged. Limits use UTC fixed windows (minute/day/calendar month) and conservatively count all dispatch attempts including definitive rejections and CC/BCC recipients. Upstream Retry-After cools down the whole account in memory. Cooldowns and circuit breaker state reset on restart; persistent limits do not.
 
 ## Rich messages
 
@@ -168,3 +168,22 @@ The worker runs one job at a time, uses existing routing and quotas, and retries
 SQLite persists jobs in MAILMESH_DB. AES-256-GCM encrypts payloads with a domain-separated key derived from MAILMESH_MASTER_KEY and authenticates project/job identity. Terminal jobs remove the encrypted payload from the live row; backups and WAL may retain encrypted data. Metadata remains for idempotency/audit; monitor disk growth. Active queue limits are 100 per project and 1000 total; a full queue returns 429. These are local safety limits, not provider plan quotas.
 
 On clean shutdown the worker stops polling and waits for the active send. After an unclean stop, processing jobs are intentionally not reclaimed. Stop all processes, back up the database and run the existing offline recovery command; it now also marks interrupted queue jobs uncertain. Investigate provider records and the delivery ledger before taking any manual action. Do not create a new idempotency key merely to bypass uncertainty. Single-host deployment only.
+
+
+## Provider delivery webhooks
+
+Configure one secret per actual upstream account (not per project or API key). An administrator can create or rotate the secret using PUT /v1/admin/provider-accounts/:accountId/webhook with JSON {"kind":"resend","secret":"whsec_..."} or {"kind":"brevo","secret":"<random base64url token of at least 32 characters>"}. DELETE on the same URL revokes it. Secrets are encrypted and never returned. Use the account ID from the provider account registry.
+
+- Resend: register https://YOUR_HOST/v1/webhooks/resend/ACCOUNT_ID in Resend, then store the signing secret provided by Resend. Subscribe to sent, delivered, delivery_delayed, bounced, complained, failed and suppressed email events. The endpoint verifies the Svix HMAC over the exact raw request bytes and enforces a five-minute signature timestamp tolerance.
+- Brevo: create a transactional email webhook at https://YOUR_HOST/v1/webhooks/brevo/ACCOUNT_ID with custom Authorization header Bearer YOUR_RANDOM_TOKEN. Select sent/request, delivered, deferred, softBounce, hardBounce, spam, blocked and invalid. The receiver accepts individual events or batches of up to 100, with a 256 KiB request limit. Brevo authentication is a shared secret over TLS, not a signed payload or cryptographic timestamp.
+- Official references: https://resend.com/docs/dashboard/webhooks/verify-webhooks-requests and https://developers.brevo.com/docs/transactional-webhooks and https://developers.brevo.com/reference/create-webhook.
+
+Expose only the required webhook paths through a TLS reverse proxy; apply request-size/rate limits and never log request bodies or Authorization headers. Register each real upstream account exactly once. No automatic provider-side webhook registration is performed.
+
+Query POST /v1/deliveries/status using the project key and {"idempotencyKey":"invoice-42"}. The response includes the ledger acceptance state and the latest 100 observed events, sorted by event time descending. Each event has type, recipientRef (keyed pseudonym or null for aggregate observations), occurredAt and receivedAt (Unix seconds). Delivery events are per recipient; one delivered event does not prove every recipient received the message. Delivered means the receiving server accepted it, not that it reached the inbox. No event does not mean failure. Events are associated only with a unique accepted attempt for the same account and provider message ID; manually reconciled or ambiguous attempts without a unique mapping remain unassociated.
+
+Events received before the send response are retained and can be associated later. Duplicates are ignored atomically. Unknown event types are acknowledged without storage. No raw payload, recipient address, subject or bounce reason is stored; message and recipient references are keyed hashes. Unmatched authenticated events are retained, so monitor database growth. No automatic suppression, retry, fallback or reconciliation is triggered by webhooks. The API and test fixtures are implemented; actual provider registration and live callback verification remain operational tasks.
+
+## Breaking change: single managed API
+
+The old unversioned send and metrics endpoints and their environment-based provider credentials are removed. Use POST /v1/emails, POST /v1/email-jobs and GET /v1/admin/metrics with the appropriate project/admin key. Both master and admin secrets are now mandatory at startup. Register any previously environment-only provider credentials in the account registry. Existing SQLite data and migration support are preserved; historical unscoped idempotency keys cannot be replayed as project-scoped keys. Before switching an existing consumer, reconcile its old pending sends and avoid blindly replaying old requests under new project keys.
