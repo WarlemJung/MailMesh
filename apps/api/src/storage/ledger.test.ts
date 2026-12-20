@@ -32,13 +32,13 @@ describe('delivery ledger migration and fencing',()=>{
     const path=join(dir,'ledger.sqlite');
     try {
       const ledger=openLedger(path);
-      const claim=ledger.claim(message,60,100);
+      const claim=ledger.claim(message,60,100,'p');
       expect(claim.state).toBe('new');
       if(claim.state!=='new')throw new Error('not reserved');
       expect(ledger.reconcilePending('p','legacy','not_accepted')).toBe(false);
       claim.uncertain();
       expect(ledger.reconcilePending('p','legacy','not_accepted')).toBe(true);
-      const next=ledger.claim(message,60,100);
+      const next=ledger.claim(message,60,100,'p');
       expect(next.state).toBe('new');
       expect(()=>claim.accept('stale-id')).toThrow('ownership lost');
       expect(()=>claim.reject()).toThrow('ownership lost');
