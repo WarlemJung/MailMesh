@@ -16,7 +16,7 @@ corepack pnpm dashboard:build
 
 The root `test` and `typecheck` scripts invoke `corepack pnpm -r`, so they also work on Windows when the Corepack shim has not been enabled. On an environment with writable Node.js install directory, `corepack enable` optionally enables the `pnpm` command directly.
 
-**Documentation:** [Managed API](docs/managed-api.md), [Source architecture](docs/source-architecture.md). A `202` response is provider acceptance, not inbox delivery. **Not production ready.** Never store production secrets in Git.
+**Documentation:** [Managed API](docs/managed-api.md), [Source architecture](docs/source-architecture.md). `POST /v1/emails` returns 202 for provider acceptance, not inbox delivery; `POST /v1/email-jobs` returns 202 for durable local enqueue. **Not production ready.** Never store production secrets in Git.
 
 ## Roadmap
 
@@ -30,7 +30,8 @@ The root `test` and `typecheck` scripts invoke `corepack pnpm -r`, so they also 
 - [x] Mobile-first administrative console (Vite + TypeScript) at /dashboard
 - [ ] React component refactor and full self-service onboarding
 - [ ] Provider webhooks and delivery status
-- [ ] Distributed queue, PostgreSQL, durable job recovery
+- [x] Single-host encrypted durable queue, safe retries, DLQ and offline interruption recovery
+- [ ] Distributed queue and PostgreSQL
 - [x] Provider adapters extracted into pnpm workspace packages
 - [ ] Stable published SDK, adapter plugin registry and external compatibility tests
 - [ ] Benchmarks and production hardening
