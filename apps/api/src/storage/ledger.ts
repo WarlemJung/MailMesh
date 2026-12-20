@@ -89,6 +89,10 @@ export function openLedger(path: string) {
   const scopeUpdate = db.prepare('UPDATE usage_scopes SET minute=?,attempts=?,day=?,recipients=? WHERE scope=?');
 
   return {
+    acceptedClaimId(key:string) {
+      const row=read.get(hash(key));
+      return row?.state==='accepted'&&typeof row.attempt_id==='string'?row.attempt_id:null;
+    },
     inspect(key: string) {
       const row=db.prepare('SELECT provider_id,created_at,state FROM deliveries WHERE key=?').get(hash(key));
       if(!row) return null;
