@@ -1,3 +1,5 @@
+/** Maximum encoded JSON request size, independent of character-level limits. */
+export const emailBodyLimit=4*1024*1024;
 const email = { type: 'string', format: 'email', maxLength: 254 };
 const recipients = { type: 'array', items: email, minItems: 1, maxItems: 50, uniqueItems: true };
 

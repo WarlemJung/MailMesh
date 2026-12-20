@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {CircuitBreaker} from './circuit.js';
+import {CircuitBreaker,AccountCooldown} from './circuit.js';
 describe('CircuitBreaker',()=>{
   it('opens after three failures and recovers after cooldown',()=>{
     let now=0;const cb=new CircuitBreaker(3,1000,()=>now);
@@ -16,6 +16,24 @@ describe('CircuitBreaker',()=>{
     now=5001;expect(cb.tryAcquire('a')).toBe(true);
     expect(cb.tryAcquire('a')).toBe(false);
     cb.success('a');expect(cb.isAvailable('a')).toBe(true);
+  });
+  it('fences late results across a disable and reattach',()=>{
+    const cb=new CircuitBreaker(),old=cb.generation('link');
+    cb.forget('link');
+    const current=cb.generation('link');
+    cb.failure('link',1000,old);
+    expect(cb.snapshot()).toEqual([]);
+    cb.failure('link',1000,current);
+    cb.success('link',old);
+    expect(cb.snapshot()).toHaveLength(1);
+  });
+  it('does not shorten an account cooldown and evicts expired entries',()=>{
+    let now=0;const cooldown=new AccountCooldown(()=>now);
+    cooldown.failure('account',5000);cooldown.failure('account',1000);
+    expect(cooldown.retryAfter('account')).toBe(5);
+    now=5001;
+    expect(cooldown.snapshot()).toEqual([]);
+    expect(cooldown.isAvailable('account')).toBe(true);
   });
   it('forgets a disabled provider without altering unrelated circuits',()=>{
     const cb=new CircuitBreaker();

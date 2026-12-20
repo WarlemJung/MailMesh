@@ -174,6 +174,9 @@ export function openControl(path: string, masterKey: Buffer) {
         .run(id,accountId,secret.encrypted,secret.nonce,secret.tag);
       return {id,accountId,enabled:true};
     },
+    credentialBindings(id:string) {
+      return db.prepare('SELECT id FROM providers WHERE credential_id=?').all(id).map(row=>str(row.id));
+    },
     disableCredential(id:string) {
       return db.prepare('UPDATE provider_credentials SET enabled=0 WHERE id=? AND enabled=1').run(id).changes===1;
     },
@@ -183,10 +186,14 @@ export function openControl(path: string, masterKey: Buffer) {
         JOIN provider_accounts a ON a.id=c.account_id WHERE c.id=? AND c.enabled=1`).get(credentialId);
       if(!credential) return null;
       const id=randomUUID();
-      const existing=db.prepare('SELECT id FROM providers WHERE project_id=? AND credential_id=?').get(projectId,credentialId);
-      if(existing) return null;
-      db.prepare('INSERT INTO providers(id,project_id,credential_id,priority,weight) VALUES (?,?,?,?,?)').run(id,projectId,credentialId,priority,weight);
-      return {id,kind:str(credential.kind),priority,weight,enabled:true,accountId:str(credential.account_id),credentialId};
+      // UPSERT only a disabled link; eligibility is checked within the same SQL statement.
+      const linked=db.prepare(`INSERT INTO providers(id,project_id,credential_id,priority,weight)
+        SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM projects WHERE id=? AND active=1)
+        AND EXISTS (SELECT 1 FROM provider_credentials WHERE id=? AND enabled=1)
+        ON CONFLICT(project_id,credential_id) DO UPDATE SET enabled=1,priority=excluded.priority,weight=excluded.weight
+        WHERE providers.enabled=0 RETURNING id`).get(id,projectId,credentialId,priority,weight,projectId,credentialId);
+      if(!linked)return null;
+      return {id:str(linked.id),kind:str(credential.kind),priority,weight,enabled:true,accountId:str(credential.account_id),credentialId};
     },
     addProvider(projectId: string, kind: ProviderKind, priority: number, token: string, accountId = kind+':default', weight=1) {
       if (!exists(projectId)) return null;

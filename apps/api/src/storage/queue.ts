@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { EmailMessage } from '@mailmesh/core';
 
+import {hashKey,deliveryFingerprint,queueFingerprint} from './idempotency.js';
+
 type State = 'queued'|'processing'|'accepted'|'dead'|'uncertain';
 type Row = Record<string, unknown>;
 const metadata = (row:Row) => ({
@@ -11,13 +13,11 @@ const metadata = (row:Row) => ({
   providerMessageId:row.provider_message_id === null ? null : String(row.provider_message_id),
 });
 const now = () => Math.floor(Date.now()/1000);
-const canonical = (m:EmailMessage) => JSON.stringify([m.from,m.to,m.subject,m.text??null,m.html??null,m.replyTo??null,m.cc??null,m.bcc??null]);
 
 /** Single-host durable queue; payload is encrypted and removed on terminal outcomes. */
 export function openQueue(path:string, masterKey:Buffer) {
   const db=new DatabaseSync(path);
   const key=createHmac('sha256',masterKey).update('mailmesh/queue/payload/v1').digest();
-  const fingerprintKey=createHmac('sha256',masterKey).update('mailmesh/queue/fingerprint/v1').digest();
   try {
     db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;");
     db.exec("CREATE TABLE IF NOT EXISTS email_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, scoped_key TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','processing','accepted','dead','uncertain')), payload TEXT, nonce TEXT, tag TEXT, attempts INTEGER NOT NULL DEFAULT 0, available_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, error TEXT, provider_message_id TEXT, UNIQUE(project_id,scoped_key)); CREATE INDEX IF NOT EXISTS ix_email_jobs_ready ON email_jobs(state,available_at,created_at); CREATE INDEX IF NOT EXISTS ix_email_jobs_project ON email_jobs(project_id,state);");
@@ -25,13 +25,27 @@ export function openQueue(path:string, masterKey:Buffer) {
   const aad=(projectId:string,id:string)=>Buffer.from(JSON.stringify([projectId,id]));
   return {
     enqueue(projectId:string,message:EmailMessage) {
-      const fingerprint=createHmac('sha256',fingerprintKey).update(canonical(message)).digest('hex');
+      const fingerprint=queueFingerprint(masterKey,message);
       db.exec('BEGIN IMMEDIATE');
       try {
+        const deliveryTable=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'").get();
+        const delivery=deliveryTable?db.prepare('SELECT fingerprint,state,provider_id FROM deliveries WHERE key=?').get(hashKey(message.idempotencyKey)):undefined;
+        if(delivery&&delivery.fingerprint!==deliveryFingerprint(message)){
+          db.exec('COMMIT');return {kind:'conflict'} as const;
+        }
         const existing=db.prepare('SELECT * FROM email_jobs WHERE project_id=? AND scoped_key=?').get(projectId,message.idempotencyKey);
         if(existing) {
           db.exec('COMMIT');
           return existing.fingerprint===fingerprint ? {kind:'ok',job:metadata(existing),replayed:true} as const : {kind:'conflict'} as const;
+        }
+        if(delivery&&delivery.state!=='accepted'){db.exec('COMMIT');return {kind:'pending'} as const;}
+        if(delivery?.state==='accepted'){
+          // Materialize only terminal metadata for a synchronous accepted replay.
+          const id=randomUUID(),timestamp=now();
+          db.prepare("INSERT INTO email_jobs(id,project_id,scoped_key,fingerprint,state,available_at,created_at,updated_at,provider_message_id) VALUES(?,?,?,?,'accepted',?,?,?,?)")
+            .run(id,projectId,message.idempotencyKey,fingerprint,timestamp,timestamp,timestamp,delivery.provider_id!);
+          const row=db.prepare('SELECT * FROM email_jobs WHERE id=?').get(id)!;
+          db.exec('COMMIT');return {kind:'ok',job:metadata(row),replayed:true} as const;
         }
         const total=Number(db.prepare("SELECT count(*) AS n FROM email_jobs WHERE state IN ('queued','processing')").get()!.n);
         const scoped=Number(db.prepare("SELECT count(*) AS n FROM email_jobs WHERE project_id=? AND state IN ('queued','processing')").get(projectId)!.n);
@@ -83,6 +97,19 @@ export function recoverQueue(path:string) {
   const db=new DatabaseSync(path);
   try {
     if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_jobs'").get()) return 0;
-    return Number(db.prepare("UPDATE email_jobs SET state='uncertain',error='interrupted',payload=NULL,nonce=NULL,tag=NULL,updated_at=? WHERE state='processing'").run(now()).changes);
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      // Crash after acceptance was persisted but before the queue's terminal update:
+      // only an explicitly linked delivery can resolve the job without another send.
+      if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'").get()&&
+        db.prepare('PRAGMA table_info(deliveries)').all().some(c=>c.name==='job_id')){
+        db.prepare(`UPDATE email_jobs SET state='accepted',error=NULL,payload=NULL,nonce=NULL,tag=NULL,
+          provider_message_id=(SELECT provider_id FROM deliveries WHERE job_id=email_jobs.id AND state='accepted'),
+          updated_at=? WHERE state='processing' AND EXISTS
+          (SELECT 1 FROM deliveries WHERE job_id=email_jobs.id AND state='accepted' AND provider_id IS NOT NULL)`).run(now());
+      }
+      const uncertain=Number(db.prepare("UPDATE email_jobs SET state='uncertain',error='interrupted',payload=NULL,nonce=NULL,tag=NULL,updated_at=? WHERE state='processing'").run(now()).changes);
+      db.exec('COMMIT');return uncertain;
+    }catch(e){db.exec('ROLLBACK');throw e;}
   } finally {db.close();}
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe,it,expect,afterEach,vi } from 'vitest';
+import {openLedger} from './storage/ledger.js';
 import { openQueue,recoverQueue } from './storage/queue.js';
 import { buildApp } from './http/app.js';
 import { attachManagedRoutes } from './http/managed.js';
@@ -41,6 +42,21 @@ describe('durable queue',()=>{
     const db=new DatabaseSync(path);
     expect(db.prepare('SELECT payload FROM email_jobs').get()?.payload).toBeNull();
     db.close();
+  });
+  it('recovers a job whose linked delivery accepted before a crash without dispatching again',()=>{
+    const path=dbPath(),ledger=openLedger(path,master),q=openQueue(path,master);
+    const queued=q.enqueue('project-a',message);
+    if(queued.kind!=='ok')throw Error('enqueue failed');
+    const job=q.take()!;
+    const claim=ledger.claim(message,100,100,'project-a',String(job.id));
+    if(claim.state!=='new')throw Error('claim failed');
+    claim.accept('already-accepted');
+    q.close();ledger.close();
+    expect(recoverQueue(path)).toBe(0);
+    const reopened=openQueue(path,master);
+    expect(reopened.status('project-a',queued.job.jobId)).toMatchObject({state:'accepted',providerMessageId:'already-accepted'});
+    expect(reopened.take()).toBeUndefined();
+    reopened.close();
   });
   it('only retries explicitly scheduled jobs and persists dead-letter state',()=>{
     const q=openQueue(dbPath(),master);
@@ -84,6 +100,56 @@ describe('durable queue',()=>{
     expect(send).toHaveBeenCalledTimes(1);
     const sync=await app.inject({method:'POST',url:'/v1/emails',headers:a.headers,payload:message});
     expect(sync.statusCode).toBe(202);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('rejects cross-mode conflicts immediately and replays a synchronous acceptance as terminal job metadata',async()=>{
+    const send=vi.fn(async()=>({accepted:true,providerMessageId:'sync-id'}));
+    const {app,a}=await setup(send);
+    const post=(url:string,payload:typeof message)=>app.inject({method:'POST',url,headers:a.headers,payload});
+    expect((await post('/v1/emails',message)).statusCode).toBe(202);
+    expect((await post('/v1/email-jobs',{...message,text:'different'})).statusCode).toBe(409);
+    const replay=await post('/v1/email-jobs',message);
+    expect(replay.json()).toMatchObject({state:'accepted',attempts:0,replayed:true,providerMessageId:'sync-id'});
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('reserves one namespace while the queue owns the key and while a synchronous call is in flight',async()=>{
+    let resolve!: (value:{accepted:true;providerMessageId:string})=>void;
+    const send=vi.fn(()=>new Promise<{accepted:true;providerMessageId:string}>(r=>{resolve=r;}));
+    const {app,a}=await setup(send);
+    const post=(url:string,payload:typeof message)=>app.inject({method:'POST',url,headers:a.headers,payload});
+    const queued=await post('/v1/email-jobs',message);
+    expect(queued.statusCode).toBe(202);
+    expect((await post('/v1/emails',{...message,text:'different'})).json().error).toBe('idempotency_conflict');
+    expect((await post('/v1/emails',message)).json().error).toBe('idempotency_pending');
+    await vi.waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
+    resolve({accepted:true,providerMessageId:'queued-id'});
+    await vi.waitFor(async()=>expect((await app.inject({url:'/v1/email-jobs/'+queued.json().jobId,headers:a.headers})).json().state).toBe('accepted'));
+    const m={...message,idempotencyKey:'sync-in-flight'};
+    const inFlight=post('/v1/emails',m);
+    try{
+      await vi.waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
+      expect((await post('/v1/email-jobs',m)).json().error).toBe('idempotency_pending');
+      expect((await post('/v1/email-jobs',{...m,text:'different'})).json().error).toBe('idempotency_conflict');
+    }finally{resolve({accepted:true,providerMessageId:'sync-id'});await inFlight;}
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it.each(['accepted','not_accepted'] as const)('reconciles queue, delivery and attempt atomically: %s',async(decision)=>{
+    const send=vi.fn(async()=>{throw Error('network uncertainty');});
+    const {app,a,path}=await setup(send);
+    const queued=await app.inject({method:'POST',url:'/v1/email-jobs',headers:a.headers,payload:message});
+    const url='/v1/email-jobs/'+queued.json().jobId;
+    await vi.waitFor(async()=>expect((await app.inject({url,headers:a.headers})).json().state).toBe('uncertain'));
+    const result=await app.inject({method:'POST',url:'/v1/admin/projects/'+a.id+'/deliveries/reconcile',
+      headers:{authorization:'Bearer '+admin},payload:{idempotencyKey:message.idempotencyKey,decision,
+        ...(decision==='accepted'?{providerMessageId:'verified-id'}:{}),confirmation:'I_HAVE_CHECKED_PROVIDER_RECORDS'}});
+    expect(result.statusCode).toBe(200);
+    expect((await app.inject({url,headers:a.headers})).json()).toMatchObject({state:decision==='accepted'?'accepted':'dead',
+      providerMessageId:decision==='accepted'?'verified-id':null});
+    const db=new DatabaseSync(path);
+    expect(db.prepare('SELECT state,upstream_message_id FROM provider_attempts').get()).toMatchObject({state:decision==='accepted'?'accepted':'rejected',upstream_message_id:decision==='accepted'?'verified-id':null});
+    expect(db.prepare('SELECT dispatch_id,job_id FROM reconciliation_audit').get()).toMatchObject({dispatch_id:expect.any(String),job_id:queued.json().jobId});
+    expect(db.prepare('SELECT payload FROM email_jobs').get()?.payload).toBeNull();
+    db.close();
     expect(send).toHaveBeenCalledTimes(1);
   });
   it('retries definitive rate limiting, then accepts via the same ledger',async()=>{

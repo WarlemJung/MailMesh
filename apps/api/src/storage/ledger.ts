@@ -1,18 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { ProviderConfig } from '../control/store.js';
 import type { EmailMessage } from '@mailmesh/core';
 
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-const fingerprint = ({ from, to, subject, text, html, replyTo, cc, bcc }: EmailMessage) => {
-  // Keep the original digest for existing text-only deliveries.
-  const fields: unknown[] = [from, to, subject, text];
-  if (html !== undefined || replyTo !== undefined || cc !== undefined || bcc !== undefined)
-    fields.push(html ?? null, replyTo ?? null, cc ?? null, bcc ?? null);
-  return hash(JSON.stringify(fields));
-};
+import {hashKey as hash,deliveryFingerprint as fingerprint,queueFingerprint} from './idempotency.js';
 
-export function openLedger(path: string) {
+export function openLedger(path: string,masterKey?:Buffer) {
   const db = new DatabaseSync(path);
   try { db.exec(`
     PRAGMA journal_mode=WAL;
@@ -61,6 +54,10 @@ export function openLedger(path: string) {
         db.exec("ALTER TABLE deliveries ADD COLUMN state TEXT NOT NULL DEFAULT 'uncertain'");
         db.exec("UPDATE deliveries SET state='accepted' WHERE provider_id IS NOT NULL");
       }
+      if(!columns.some(c=>c.name==='job_id'))db.exec('ALTER TABLE deliveries ADD COLUMN job_id TEXT');
+      const auditColumns=db.prepare('PRAGMA table_info(reconciliation_audit)').all();
+      if(!auditColumns.some(c=>c.name==='dispatch_id'))db.exec('ALTER TABLE reconciliation_audit ADD COLUMN dispatch_id TEXT');
+      if(!auditColumns.some(c=>c.name==='job_id'))db.exec('ALTER TABLE reconciliation_audit ADD COLUMN job_id TEXT');
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
@@ -68,8 +65,8 @@ export function openLedger(path: string) {
     try { db.close(); } catch { /* Preserve original initialization failure. */ }
     throw error;
   }
-  const insert = db.prepare('INSERT OR IGNORE INTO deliveries(key, fingerprint, attempt_id, state) VALUES (?, ?, ?, \'processing\')');
-  const read = db.prepare('SELECT fingerprint, provider_id, state, attempt_id FROM deliveries WHERE key = ?');
+  const insert = db.prepare('INSERT OR IGNORE INTO deliveries(key, fingerprint, attempt_id, state, job_id) VALUES (?, ?, ?, \'processing\', ?)');
+  const read = db.prepare('SELECT fingerprint, provider_id, state, attempt_id, job_id FROM deliveries WHERE key = ?');
   const finish = db.prepare("UPDATE deliveries SET provider_id=?, state='accepted' WHERE key=? AND attempt_id=? AND state='processing'");
   const release = db.prepare("DELETE FROM deliveries WHERE key=? AND attempt_id=? AND state='processing'");
   const uncertain = db.prepare("UPDATE deliveries SET state='uncertain' WHERE key=? AND attempt_id=? AND state='processing'");
@@ -83,6 +80,17 @@ export function openLedger(path: string) {
   const atomic=(action:()=>void)=>{
     db.exec('BEGIN IMMEDIATE');
     try {action();db.exec('COMMIT');} catch (error){db.exec('ROLLBACK');throw error;}
+  };
+  // Queue and ledger use separate connections to the same SQLite file. Inspect
+  // job ownership inside the ledger write transaction, not only in the HTTP handler.
+  const jobTable=()=>Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_jobs'").get());
+  const queueConflict=(message:EmailMessage,projectId:string,jobId?:string)=>{
+    if(!masterKey||!jobTable())return null;
+    const job=db.prepare('SELECT id,fingerprint,state FROM email_jobs WHERE project_id=? AND scoped_key=?').get(projectId,message.idempotencyKey);
+    if(!job)return jobId?'pending':null;
+    if(job.fingerprint!==queueFingerprint(masterKey,message))return 'conflict';
+    if(jobId===job.id&&job.state==='processing')return null;
+    return 'pending';
   };
   const scopeInit = db.prepare('INSERT OR IGNORE INTO usage_scopes(scope) VALUES (?)');
   const scopeRead = db.prepare('SELECT minute,attempts,day,recipients FROM usage_scopes WHERE scope=?');
@@ -105,16 +113,19 @@ export function openLedger(path: string) {
      * Read-only idempotency lookup. Never reserves, sends or consumes quota.
      * Call before checking provider availability so accepted replays work offline.
      */
-    lookup(message: EmailMessage) {
+    lookup(message: EmailMessage,projectId?:string,jobId?:string) {
       const row = read.get(hash(message.idempotencyKey));
-      if (!row) return { state: 'missing' } as const;
+      if (!row) {
+        const blocked=projectId?queueConflict(message,projectId,jobId):null;
+        return {state:blocked??'missing'} as const;
+      }
       if (row.fingerprint !== fingerprint(message)) return { state: 'conflict' } as const;
       return typeof row.provider_id === 'string'
         ? { state: 'accepted', id: row.provider_id } as const
         : { state: 'pending' } as const;
     },
     reconciliations(projectId: string) {
-      return db.prepare('SELECT id,decision,provider_id,created_at,key_hash FROM reconciliation_audit WHERE project_id=? ORDER BY created_at DESC LIMIT 100').all(projectId);
+      return db.prepare('SELECT id,decision,provider_id,created_at,key_hash,dispatch_id,job_id FROM reconciliation_audit WHERE project_id=? ORDER BY created_at DESC LIMIT 100').all(projectId);
     },
     reconcilePending(projectId:string,key:string,decision:'accepted'|'not_accepted',providerId?:string) {
       if(decision==='accepted'&&!providerId) throw new Error('Provider id required');
@@ -123,14 +134,48 @@ export function openLedger(path: string) {
       try {
         const row=read.get(keyHash);
         if(!row || row.state!=='uncertain' || row.provider_id!==null) {db.exec('ROLLBACK');return false;}
+        const attempts=typeof row.attempt_id==='string'?db.prepare("SELECT id FROM provider_attempts WHERE claim_id=? AND project_id=? AND state='uncertain'").all(row.attempt_id,projectId):[];
+        // More than one possible upstream attempt is not safe to associate.
+        if(attempts.length>1){db.exec('ROLLBACK');return false;}
+        const dispatchId=attempts[0]?.id??null;
+        let jobId:unknown=null;
+        if(jobTable()){
+          if(typeof row.job_id!=='string'&&db.prepare("SELECT 1 FROM email_jobs WHERE project_id=? AND scoped_key=? AND state='processing'").get(projectId,key)){db.exec('ROLLBACK');return false;}
+          const job=typeof row.job_id==='string'
+            ?db.prepare('SELECT id,state FROM email_jobs WHERE id=? AND project_id=? AND scoped_key=?').get(row.job_id,projectId,key)
+            // Pre-upgrade jobs with definitive evidence of a dispatch uncertainty.
+            :dispatchId!==null?db.prepare("SELECT id,state FROM email_jobs WHERE project_id=? AND scoped_key=? AND state='uncertain' AND error IN ('delivery_uncertain','provider_timeout')").get(projectId,key):undefined;
+          if(typeof row.job_id==='string'&&!job){db.exec('ROLLBACK');return false;}
+          if(job){
+            if(job.state!=='uncertain'){db.exec('ROLLBACK');return false;}
+            jobId=job.id;
+            db.prepare("UPDATE email_jobs SET state=?,error=?,provider_message_id=?,payload=NULL,nonce=NULL,tag=NULL,updated_at=unixepoch() WHERE id=? AND state='uncertain'")
+              .run(decision==='accepted'?'accepted':'dead',decision==='accepted'?null:'reconciled_not_accepted',decision==='accepted'?providerId!:null,jobId as string);
+          }
+        }
+        if(dispatchId!==null)
+          requireOwner(db.prepare("UPDATE provider_attempts SET state=?,upstream_message_id=? WHERE id=? AND claim_id=? AND project_id=? AND state='uncertain'")
+            .run(decision==='accepted'?'accepted':'rejected',decision==='accepted'?providerId!:null,dispatchId,row.attempt_id!,projectId));
         if(decision==='accepted')
-          db.prepare("UPDATE deliveries SET provider_id=?,state='accepted' WHERE key=? AND state='uncertain'").run(providerId!,keyHash);
-        else db.prepare("DELETE FROM deliveries WHERE key=? AND state='uncertain'").run(keyHash);
-        db.prepare('INSERT INTO reconciliation_audit(id,project_id,key_hash,decision,provider_id) VALUES(?,?,?,?,?)')
-          .run(randomUUID(),projectId,keyHash,decision,providerId??null);
+          requireOwner(db.prepare("UPDATE deliveries SET provider_id=?,state='accepted' WHERE key=? AND state='uncertain'").run(providerId!,keyHash));
+        else requireOwner(db.prepare("DELETE FROM deliveries WHERE key=? AND state='uncertain'").run(keyHash));
+        db.prepare('INSERT INTO reconciliation_audit(id,project_id,key_hash,decision,provider_id,dispatch_id,job_id) VALUES(?,?,?,?,?,?,?)')
+          .run(randomUUID(),projectId,keyHash,decision,providerId??null,dispatchId,jobId as string|null);
         db.exec('COMMIT');
         return true;
       } catch(e) {db.exec('ROLLBACK');throw e;}
+    },
+    /** Seconds until all local account quotas can permit this message. */
+    accountRetry(provider:ProviderConfig,recipients:number) {
+      const now=Math.floor(Date.now()/1000),date=new Date(now*1000);
+      const row=scopeRead.get('provider-account:'+provider.accountId);
+      const monthlyRow=db.prepare('SELECT month,recipients FROM account_monthly_usage WHERE scope=?').get('provider-account:'+provider.accountId);
+      const attempts=row?.minute===Math.floor(now/60)?Number(row.attempts):0;
+      const daily=row?.day===Math.floor(now/86400)?Number(row.recipients):0;
+      const monthly=monthlyRow?.month===date.toISOString().slice(0,7)?Number(monthlyRow.recipients):0;
+      return Math.max(attempts>=provider.perMinute?60-now%60:0,
+        daily+recipients>provider.daily?86400-now%86400:0,
+        provider.monthly!==null&&monthly+recipients>provider.monthly?Math.floor(Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,1)/1000)-now:0);
     },
     /** Atomically rank eligible credentials and reserve an account-level dispatch.
      * Lower priority is preferred. Within a tier, balance daily recipients by weight.
@@ -206,7 +251,7 @@ export function openLedger(path: string) {
       }
     },
     close: () => db.close(),
-    claim(message: EmailMessage, perMinute: number, daily: number, scope: string) {
+    claim(message: EmailMessage, perMinute: number, daily: number, scope: string,jobId?:string) {
       db.exec('BEGIN IMMEDIATE');
       try {
         const result = reserve();
@@ -223,7 +268,12 @@ export function openLedger(path: string) {
         const attemptId = randomUUID();
         const recipientCount = message.to.length + (message.cc?.length ?? 0) + (message.bcc?.length ?? 0);
         // Commit before network I/O. A crash must never silently authorize another send.
-        if (insert.run(key, messageFingerprint, attemptId).changes === 1) {
+        const existing=read.get(key);
+        if(!existing){
+          const blocked=queueConflict(message,scope,jobId);
+          if(blocked)return {state:blocked} as const;
+        }
+        if (insert.run(key, messageFingerprint, attemptId,jobId??null).changes === 1) {
           const now = Math.floor(Date.now() / 1000);
           const minute = Math.floor(now / 60);
           const day = Math.floor(now / 86400);
@@ -250,7 +300,7 @@ export function openLedger(path: string) {
               if(dispatchId)finishAttempt(attemptId,dispatchId,'accepted',undefined,id);
             }),
             reject: () => requireOwner(release.run(key, attemptId)),
-            rejectedAttempt:(dispatchId:string,status:number)=>finishAttempt(attemptId,dispatchId,'rejected',status),
+            rejectedAttempt:(dispatchId:string,status?:number)=>finishAttempt(attemptId,dispatchId,'rejected',status),
             uncertain: (dispatchId?:string,status?:number) => atomic(()=>{
               requireOwner(uncertain.run(key,attemptId));
               if(dispatchId)finishAttempt(attemptId,dispatchId,'uncertain',status);

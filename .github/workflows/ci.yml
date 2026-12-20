@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.head_ref || github.ref_name }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -22,6 +22,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm --filter @mailmesh/api soak 3 10
       - run: pnpm audit --audit-level high
       - run: pnpm dashboard:typecheck
       - run: pnpm dashboard:build
@@ -47,3 +48,23 @@ jobs:
           if [ "$ready" != 1 ]; then docker logs mailmesh-runtime-smoke; exit 1; fi
           docker stop --time 15 mailmesh-runtime-smoke
           test "$(docker inspect --format '{{.State.ExitCode}}' mailmesh-runtime-smoke)" = 0
+
+  operational-soak:
+    # Long stability test once per PR update (not duplicated on branch pushes).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @mailmesh/api soak 600 10

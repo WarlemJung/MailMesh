@@ -1,5 +1,6 @@
 /** Per-process breaker with a single half-open probe. No ambiguous retries. */
 export class CircuitBreaker {
+  private readonly generations=new Map<string,object>();
   private readonly states = new Map<string, { failures: number; until: number; probing:boolean }>();
   constructor(private readonly threshold = 3, private readonly cooldownMs = 60_000,
     private readonly now: () => number = Date.now) {}
@@ -16,14 +17,21 @@ export class CircuitBreaker {
     if(state && state.failures>=this.threshold) state.probing=true;
     return true;
   }
-  success(id: string): void {
+  generation(id:string):object {
+    let token=this.generations.get(id);
+    if(!token){token={};this.generations.set(id,token);}
+    return token;
+  }
+  success(id: string,token?:object): void {
+    if(token && this.generations.get(id)!==token)return;
     const state=this.states.get(id);
     // A request that was already in flight must not clear a new cooldown.
     if(state && state.until>this.now()) return;
     this.states.delete(id);
   }
-  forget(id: string): void { this.states.delete(id); }
-  failure(id: string, cooldownMs=this.cooldownMs): void {
+  forget(id: string): void { this.states.delete(id); this.generations.delete(id); }
+  failure(id: string, cooldownMs=this.cooldownMs,token?:object): void {
+    if(token && this.generations.get(id)!==token)return;
     const previous=this.states.get(id);
     const failures=(previous?.failures ?? 0)+1;
     this.states.set(id,{failures,until:Math.max(previous?.until??0,failures>=this.threshold ? this.now()+cooldownMs : 0),probing:false});
@@ -42,4 +50,21 @@ export function parseRetryAfter(value:string|null, now=Date.now()):number {
     if(Number.isFinite(date)) seconds=Math.ceil((date-now)/1000);
   }
   return Math.min(86400,Math.max(1,seconds));
+}
+
+/** Account-wide provider Retry-After. Expired cooldowns are discarded; a late
+ * success from another in-flight request cannot shorten a newer cooldown. */
+export class AccountCooldown {
+  private readonly until=new Map<string,number>();
+  constructor(private readonly now:()=>number=Date.now){}
+  retryAfter(id:string):number {
+    const remaining=Math.max(0,Math.ceil(((this.until.get(id)??0)-this.now())/1000));
+    if(!remaining)this.until.delete(id);
+    return remaining;
+  }
+  isAvailable(id:string){return this.retryAfter(id)===0;}
+  failure(id:string,ms:number){this.until.set(id,Math.max(this.until.get(id)??0,this.now()+ms));}
+  snapshot(){
+    return [...this.until.keys()].filter(id=>this.retryAfter(id)>0).map(id=>({id,failures:1,open:true}));
+  }
 }

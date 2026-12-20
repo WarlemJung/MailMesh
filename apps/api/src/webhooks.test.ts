@@ -12,12 +12,12 @@ const adminHeaders={authorization:'Bearer '+admin};
 const message={from:'sender@example.org',to:['private@example.org'],subject:'private subject',text:'hello',idempotencyKey:'order/1'};
 const dirs:string[]=[],apps:ReturnType<typeof buildApp>[]=[];
 afterEach(async()=>{for(const app of apps.splice(0))await app.close();for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true});});
-async function setup(kind:'resend'|'brevo'){
+async function setup(kind:'resend'|'brevo',uncertain=false){
   const dir=mkdtempSync(join(tmpdir(),'mm-webhook-'));dirs.push(dir);
   const controlDb=join(dir,'control.sqlite'),ledgerDb=join(dir,'ledger.sqlite'),masterKey=randomBytes(32).toString('base64url');
   const start=()=>{
     const app=buildApp();apps.push(app);
-    attachManagedRoutes(app,{controlDb,ledgerDb,masterKey,adminKey:admin,adapterFactory:()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:kind==='brevo'?'<upstream@example.org>':'upstream-id'})})});
+    attachManagedRoutes(app,{controlDb,ledgerDb,masterKey,adminKey:admin,adapterFactory:()=>({id:'stub',send:async()=>{if(uncertain)throw Error('network uncertainty');return {accepted:true,providerMessageId:kind==='brevo'?'<upstream@example.org>':'upstream-id'};}})});
     return app;
   };
   const app=start();
@@ -82,6 +82,32 @@ describe('provider delivery webhooks',()=>{
     expect((await post(s.secret,delivered)).statusCode).toBe(200);
     expect((await s.status()).json().events.map((e:{type:string})=>e.type)).toEqual(['bounced','delivered']);
     expect((await post(s.secret,{...delivered,ts_event:'invalid'})).statusCode).toBe(400);
+  });
+  it('maps invalid_email, counts unknown events without retaining the event name, and rate-limits invalid authentication',async()=>{
+    const s=await setup('brevo');
+    expect((await s.send()).statusCode).toBe(202);
+    const event={event:'invalid_email',email:'private@example.org','message-id':'upstream@example.org',ts_event:1767225600};
+    const post=(token:string,payload:unknown)=>s.app.inject({method:'POST',url:s.url,headers:{authorization:'Bearer '+token,'content-type':'application/json'},payload:JSON.stringify(payload)});
+    for(let i=0;i<20;i++)expect((await post('wrong',event)).statusCode).toBe(401);
+    const limited=await post('wrong',event);
+    expect(limited.statusCode).toBe(429);
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    expect((await post(s.secret,[event,{...event,event:'private-unknown-type'}])).statusCode).toBe(200);
+    expect((await s.status()).json().events).toMatchObject([{type:'failed'}]);
+    const metrics=await s.app.inject({url:'/v1/admin/metrics',headers:adminHeaders});
+    expect(metrics.json().webhooks).toEqual({unknownEvents:1,authFailures:21,authRateLimited:1});
+    expect(metrics.body).not.toContain('private-unknown-type');
+  });
+  it('associates persisted events after manual acceptance of a uniquely identified uncertain attempt',async()=>{
+    const s=await setup('resend',true);
+    expect((await s.send()).statusCode).toBe(502);
+    const raw=resendBody();
+    expect((await s.app.inject({method:'POST',url:s.url,headers:signed(s.secret,raw),payload:raw})).statusCode).toBe(200);
+    expect((await s.status()).json().events).toEqual([]);
+    const reconcile=await s.app.inject({method:'POST',url:'/v1/admin/projects/'+s.a.id+'/deliveries/reconcile',headers:adminHeaders,
+      payload:{idempotencyKey:message.idempotencyKey,decision:'accepted',providerMessageId:'upstream-id',confirmation:'I_HAVE_CHECKED_PROVIDER_RECORDS'}});
+    expect(reconcile.statusCode).toBe(200);
+    expect((await s.status()).json()).toMatchObject({status:'accepted',events:[{type:'delivered'}]});
   });
   it('protects webhook configuration, encrypts secrets and supports revocation',async()=>{
     const s=await setup('brevo');

@@ -2,6 +2,7 @@ import { createHash,createHmac,timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance,FastifyRequest } from 'fastify';
 import type { openControl,ProviderKind } from '../control/store.js';
 import type { DeliveryEvent,DeliveryEventType,openWebhookEvents } from '../storage/webhooks.js';
+import { AuthFailureLimiter } from '../resilience/auth-failures.js';
 import { normalizeMessageId } from '../storage/webhooks.js';
 
 const digest=(s:string)=>createHash('sha256').update(s).digest();
@@ -15,7 +16,7 @@ const resendTypes:Record<string,DeliveryEventType>={
 };
 const brevoTypes:Record<string,DeliveryEventType>={
   request:'sent',sent:'sent',delivered:'delivered',deferred:'delayed',soft_bounce:'delayed',
-  hard_bounce:'bounced',spam:'complained',blocked:'failed',invalid:'failed',error:'failed',
+  hard_bounce:'bounced',spam:'complained',blocked:'failed',invalid:'failed',invalid_email:'failed',error:'failed',
 };
 export function validWebhookSecret(kind:ProviderKind,secret:string){
   if(kind==='brevo')return /^[A-Za-z0-9._~-]{32,256}$/.test(secret);
@@ -28,10 +29,10 @@ export function verifyResend(raw:Buffer,id:string|null,timestamp:string|null,sig
   const expected=createHmac('sha256',Buffer.from(secret.slice(6),'base64')).update(id+'.'+timestamp+'.').update(raw).digest('base64');
   return signature.split(/\s+/).some(part=>part.startsWith('v1,')&&equal(part.slice(3),expected));
 }
-function parseResend(body:unknown,id:string):DeliveryEvent[]|null{
+function parseResend(body:unknown,id:string,onUnknown:()=>void):DeliveryEvent[]|null{
   const root=obj(body),data=obj(root?.data),name=str(root?.type);
   if(!root||!name)return null;
-  if(!Object.hasOwn(resendTypes,name))return [];
+  if(!Object.hasOwn(resendTypes,name)){onUnknown();return [];}
   const messageId=str(data?.email_id),time=str(root.created_at);
   const occurredAt=time?Math.floor(Date.parse(time)/1000):NaN;
   if(!messageId||!Number.isSafeInteger(occurredAt)||occurredAt<=0)return null;
@@ -41,14 +42,14 @@ function parseResend(body:unknown,id:string):DeliveryEvent[]|null{
   const recipient=Array.isArray(to)&&to.length===1?str(to[0],320):null;
   return [{eventId:id,messageId,recipient,type:resendTypes[name]!,occurredAt}];
 }
-function parseBrevo(body:unknown):DeliveryEvent[]|null{
+function parseBrevo(body:unknown,onUnknown:()=>void):DeliveryEvent[]|null{
   const batch=Array.isArray(body)?body:[body];
   if(batch.length===0||batch.length>100)return null;
   const events:DeliveryEvent[]=[];
   for(const value of batch){
     const root=obj(value),name=str(root?.event);
     if(!root||!name)return null;
-    if(!Object.hasOwn(brevoTypes,name))continue;
+    if(!Object.hasOwn(brevoTypes,name)){onUnknown();continue;}
     const messageId=str(root['message-id']),recipient=str(root.email,320),occurredAt=root.ts_event;
     if(!messageId||!normalizeMessageId(messageId)||!recipient||typeof occurredAt!=='number'||!Number.isSafeInteger(occurredAt)||occurredAt<=0)return null;
     // Brevo's id identifies a webhook configuration, not a unique event.
@@ -58,6 +59,8 @@ function parseBrevo(body:unknown):DeliveryEvent[]|null{
   return events;
 }
 export function registerWebhookRoutes(app:FastifyInstance,store:ReturnType<typeof openControl>,events:ReturnType<typeof openWebhookEvents>){
+  const failures=new AuthFailureLimiter(),sourceFailures=new AuthFailureLimiter(60);
+  const metrics={unknownEvents:0,authFailures:0,authRateLimited:0};
   // Encapsulated raw parser: regular JSON routes keep their normal parser.
   void app.register(async scope=>{
     scope.removeContentTypeParser('application/json');
@@ -68,20 +71,32 @@ export function registerWebhookRoutes(app:FastifyInstance,store:ReturnType<typeo
     },async(req,reply)=>{
       const {accountId}=req.params,kind=req.params.kind as ProviderKind;
       try{
+        const failureKey=JSON.stringify([req.ip,kind,accountId]);
+        const reject=()=>{
+          metrics.authFailures++;
+          const retry=Math.max(failures.failure(failureKey),sourceFailures.failure(req.ip));
+          if(retry){metrics.authRateLimited++;return reply.header('Retry-After',retry).code(429).send({error:'auth_rate_limited'});}
+          return reply.code(401).send({error:'invalid_webhook'});
+        };
         const secret=store.webhookSecret(accountId,kind);
-        if(!secret||!Buffer.isBuffer(req.body))return reply.code(401).send({error:'invalid_webhook'});
+        if(!secret||!Buffer.isBuffer(req.body))return reject();
         const id=header(req,'svix-id');
         const authorized=kind==='resend'
           ?verifyResend(req.body,id,header(req,'svix-timestamp'),header(req,'svix-signature'),secret)
           :equal(header(req,'authorization')??'','Bearer '+secret);
-        if(!authorized)return reply.code(401).send({error:'invalid_webhook'});
+        if(!authorized)return reject();
+        failures.success(failureKey);
         let body:unknown;
         try{body=JSON.parse(req.body.toString('utf8'));}catch{return reply.code(400).send({error:'invalid_event'});}
-        const parsed=kind==='resend'?parseResend(body,id!):parseBrevo(body);
+        let unknown=0;
+        const onUnknown=()=>{unknown++;};
+        const parsed=kind==='resend'?parseResend(body,id!,onUnknown):parseBrevo(body,onUnknown);
         if(parsed===null)return reply.code(400).send({error:'invalid_event'});
         events.record(accountId,kind,parsed);
+        metrics.unknownEvents+=unknown;
         return reply.code(200).send({received:true});
       }catch{return reply.code(503).send({error:'storage_unavailable'});}
     });
   });
+  return metrics;
 }

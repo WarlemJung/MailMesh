@@ -2,11 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { EmailProviderAdapter } from '@mailmesh/core';
 import { buildApp } from './http/app.js';
 import { attachManagedRoutes } from './http/managed.js';
 import { ProviderError } from '@mailmesh/core';
+import { CircuitBreaker } from './resilience/circuit.js';
 import { brevo } from '@mailmesh/adapter-brevo';
 
 const ADMIN = 'admin-secret-with-more-than-thirty-two-characters';
@@ -281,6 +282,71 @@ describe('managed control plane',()=>{
     expect(result.headers['retry-after']).toBe('42');
     expect(result.json().error).toBe('provider_rate_limit');
     expect(calls).toEqual(['resend','brevo']);
+  });
+  it('returns the earliest usable account Retry-After rather than the last 429',async()=>{
+    const {app}=setup(kind=>({id:kind,send:async()=>{throw new ProviderError(429,kind==='resend'?'5':'120');}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-token');
+    await addProvider(app,id,'brevo',1,'brevo-token');
+    const response=await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:sender});
+    expect(response.statusCode).toBe(429);
+    expect(Number(response.headers['retry-after'])).toBe(5);
+  });
+  it('does not advertise early retry when the first account has exhausted local quota',async()=>{
+    const {app}=setup(kind=>({id:kind,send:async()=>{throw new ProviderError(429,kind==='resend'?'5':'120');}}));
+    const id=await project(app),key=await issueKey(app,id);
+    expect((await app.inject({method:'PATCH',url:'/v1/admin/provider-accounts/resend:default',headers:adminHeaders,payload:{perMinute:60,daily:1}})).statusCode).toBe(200);
+    await addProvider(app,id,'resend',0,'resend-token');
+    await addProvider(app,id,'brevo',1,'brevo-token');
+    const response=await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:sender});
+    expect(response.statusCode).toBe(429);
+    const untilMidnight=86400-Math.floor(Date.now()/1000)%86400;
+    expect(Number(response.headers['retry-after'])).toBeGreaterThanOrEqual(Math.min(Math.max(untilMidnight,5),120)-1);
+  });
+  it('records a skipped dispatch as definitive when breaker acquisition refuses before network I/O',async()=>{
+    const calls:string[]=[];
+    const {app}=setup(kind=>({id:kind,send:async()=>{calls.push(kind);return {accepted:true,providerMessageId:'ok'};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-token');
+    await addProvider(app,id,'brevo',1,'brevo-token');
+    const spy=vi.spyOn(CircuitBreaker.prototype,'tryAcquire').mockReturnValueOnce(false);
+    try{
+      const response=await app.inject({method:'POST',url:'/v1/emails',headers:{authorization:'Bearer '+key.token},payload:sender});
+      expect(response.statusCode).toBe(202);
+      expect(calls).toEqual(['brevo']);
+      const attempts=(await app.inject({url:'/v1/admin/projects/'+id+'/deliveries/attempts',headers:adminHeaders})).json().attempts;
+      expect(attempts).toHaveLength(2);
+      expect(attempts).toContainEqual(expect.objectContaining({state:'rejected',upstream_status:null}));
+      expect(attempts).toContainEqual(expect.objectContaining({state:'accepted',upstream_message_id:'ok'}));
+    }finally{spy.mockRestore();}
+  });
+  it('supports worst-case escaped and multibyte UTF-8 data up to the configured JSON byte limit',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>({accepted:true,providerMessageId:'large-message'})}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'resend-token');
+    const headers={authorization:'Bearer '+key.token};
+    const payload={...sender,html:'😀'.repeat(280000)};
+    expect((await app.inject({method:'POST',url:'/v1/emails',headers,payload})).statusCode).toBe(202);
+    expect((await app.inject({method:'POST',url:'/v1/email-jobs',headers,payload:{...payload,idempotencyKey:'large-queue'}})).statusCode).toBe(202);
+    expect((await app.inject({method:'POST',url:'/v1/emails',headers,payload:{...sender,html:'x'.repeat(4*1024*1024)}})).statusCode).toBe(413);
+  });
+  it('reattaches a disabled link with its original identity, refuses duplicate active links and clears circuits on global disable',async()=>{
+    const {app}=setup(()=>({id:'stub',send:async()=>{throw Error('down');}}));
+    const id=await project(app),key=await issueKey(app,id);
+    const headers={authorization:'Bearer '+key.token};
+    const base='/v1/admin/projects/'+id;
+    const created=(await addProvider(app,id,'resend',0,'resend-token')).json();
+    const link=()=>app.inject({method:'POST',url:base+'/provider-links',headers:adminHeaders,payload:{credentialId:created.credentialId,priority:2,weight:3}});
+    expect((await link()).statusCode).toBe(409);
+    expect((await app.inject({method:'DELETE',url:base+'/providers/'+created.id,headers:adminHeaders})).statusCode).toBe(204);
+    const restored=await link();
+    expect(restored.statusCode).toBe(201);
+    expect(restored.json()).toMatchObject({id:created.id,priority:2,weight:3});
+    expect((await app.inject({method:'POST',url:'/v1/emails',headers,payload:sender})).statusCode).toBe(502);
+    expect((await app.inject({url:'/v1/admin/circuits',headers:adminHeaders})).json().circuits).toHaveLength(1);
+    expect((await app.inject({method:'DELETE',url:'/v1/admin/provider-credentials/'+created.credentialId,headers:adminHeaders})).statusCode).toBe(204);
+    expect((await app.inject({url:'/v1/admin/circuits',headers:adminHeaders})).json().circuits).toEqual([]);
+    expect((await link()).statusCode).toBe(409);
   });
   it('cleans stale circuit entries when providers are disabled or projects deactivated',async()=>{
     const {app}=setup(kind=>({id:kind,send:async()=>{throw new ProviderError(401);}}));
