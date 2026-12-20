@@ -86,8 +86,26 @@ export function openControl(path: string, masterKey: Buffer) {
     decipher.setAuthTag(Buffer.from(tag, 'base64'));
     return Buffer.concat([decipher.update(Buffer.from(encrypted, 'base64')), decipher.final()]).toString('utf8');
   };
+  db.exec(`CREATE TABLE IF NOT EXISTS webhook_secrets (
+    account_id TEXT PRIMARY KEY REFERENCES provider_accounts(id),
+    encrypted_token TEXT NOT NULL, nonce TEXT NOT NULL, tag TEXT NOT NULL
+  )`);
   const exists = (id: string) => Boolean(db.prepare('SELECT id FROM projects WHERE id=? AND active=1').get(id));
   return {
+    setWebhookSecret(accountId:string,secret:string) {
+      if(!db.prepare('SELECT id FROM provider_accounts WHERE id=?').get(accountId)) return false;
+      const encrypted=encrypt(secret,'webhook:'+accountId,accountId);
+      db.prepare('INSERT INTO webhook_secrets(account_id,encrypted_token,nonce,tag) VALUES(?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET encrypted_token=excluded.encrypted_token,nonce=excluded.nonce,tag=excluded.tag')
+        .run(accountId,encrypted.encrypted,encrypted.nonce,encrypted.tag);
+      return true;
+    },
+    webhookSecret(accountId:string,kind:ProviderKind) {
+      const row=db.prepare('SELECT w.encrypted_token,w.nonce,w.tag FROM webhook_secrets w JOIN provider_accounts a ON a.id=w.account_id WHERE w.account_id=? AND a.kind=?').get(accountId,kind);
+      return row?decrypt(str(row.encrypted_token),str(row.nonce),str(row.tag),1,'webhook:'+accountId,accountId):null;
+    },
+    deleteWebhookSecret(accountId:string) {
+      return Number(db.prepare('DELETE FROM webhook_secrets WHERE account_id=?').run(accountId).changes)===1;
+    },
     close: () => db.close(),
     addProject(name: string) {
       const id = randomUUID();
