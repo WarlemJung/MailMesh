@@ -5,6 +5,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { openControl, type ProviderKind } from '../control/store.js';
 import { openLedger } from '../storage/ledger.js';
 import { openQueue } from '../storage/queue.js';
+import { openWebhookEvents } from '../storage/webhooks.js';
+import { registerWebhookRoutes,validWebhookSecret } from './webhooks.js';
 import { ProviderError } from '@mailmesh/core';
 import { createAdapter, providerKinds } from '../control/registry.js';
 import { CircuitBreaker, parseRetryAfter } from '../resilience/circuit.js';
@@ -30,7 +32,7 @@ export type ManagedOptions = {
   adapterFactory?: (kind: ProviderKind, token: string) => EmailProviderAdapter;
 };
 
-/** Opt-in control plane for single-host self-hosted installations. */
+/** Control plane for single-host self-hosted installations. */
 export function attachManagedRoutes(app: FastifyInstance, options: ManagedOptions) {
   if (options.adminKey.length < 32) throw new Error('MAILMESH_ADMIN_KEY must contain at least 32 characters');
   const masterKey = Buffer.from(options.masterKey, 'base64url');
@@ -40,6 +42,8 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const store = openControl(options.controlDb, masterKey);
   const ledger = openLedger(options.ledgerDb);
   const queue = openQueue(options.ledgerDb,masterKey);
+  const events=openWebhookEvents(options.ledgerDb,masterKey);
+  registerWebhookRoutes(app,store,events);
   const breaker = new CircuitBreaker();
   const adminFailures = new AuthFailureLimiter();
   const projectFailures = new AuthFailureLimiter();
@@ -101,6 +105,22 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     ? reply.code(204).send() : reply.code(404).send({error:'not_found'}));
   const accountLimits={perMinute:{type:'integer',minimum:1,maximum:1000000},daily:{type:'integer',minimum:1,maximum:1000000000},monthly:{anyOf:[{type:'integer',minimum:1,maximum:1000000000},{type:'null'}]}};
   const kindSchema={type:'string',enum:providerKinds};
+  const accountParams=object({accountId:{type:'string',minLength:1,maxLength:100}},['accountId']);
+  app.put<{Params:{accountId:string};Body:{kind:ProviderKind;secret:string}}>('/v1/admin/provider-accounts/:accountId/webhook',{
+    onRequest:onlyAdmin,schema:{params:accountParams,body:object({kind:kindSchema,secret:{type:'string',minLength:16,maxLength:256}},['kind','secret'])},
+  },async(req,reply)=>{
+    const {kind,secret}=req.body,{accountId}=req.params;
+    if(!store.accountMatches(accountId,kind))return reply.code(404).send({error:'not_found'});
+    if(!validWebhookSecret(kind,secret))return reply.code(400).send({error:'invalid_webhook_secret'});
+    try{store.setWebhookSecret(accountId,secret);return reply.code(204).send();}
+    catch{return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.delete<{Params:{accountId:string}}>('/v1/admin/provider-accounts/:accountId/webhook',{
+    onRequest:onlyAdmin,schema:{params:accountParams},
+  },async(req,reply)=>{
+    try{return store.deleteWebhookSecret(req.params.accountId)?reply.code(204).send():reply.code(404).send({error:'not_found'});}
+    catch{return reply.code(503).send({error:'storage_unavailable'});}
+  });
   app.get('/v1/admin/provider-kinds',{onRequest:onlyAdmin},async()=>({kinds:providerKinds}));
   app.get('/v1/admin/provider-accounts',{onRequest:onlyAdmin},async()=>({accounts:store.accounts(),usage:ledger.accountUsage()}));
   app.post<{Body:{kind:ProviderKind;name:string;perMinute:number;daily:number;monthly?:number|null}}>('/v1/admin/provider-accounts',{
@@ -338,6 +358,92 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     const result=await dispatch(projectId,{...req.body,idempotencyKey:scopedKey(projectId,req.body.idempotencyKey)},req.log);
     for(const [name,value] of Object.entries(result.headers)) reply.header(name,value);
     return reply.code(result.status).send(result.payload);
+  });
+  app.post<{Body:{idempotencyKey:string}}>('/v1/deliveries/status',{
+    schema:{body:object({idempotencyKey:{type:'string',pattern:'^[a-zA-Z0-9._/-]{1,128},{
+    schema:{body:emailSchema},onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId) return reply.code(401).send({error:'unauthorized'});
+    try {
+      const result=queue.enqueue(projectId,{...req.body,idempotencyKey:scopedKey(projectId,req.body.idempotencyKey)});
+      if(result.kind==='conflict') return reply.code(409).send({error:'idempotency_conflict'});
+      if(result.kind==='full') return reply.header('Retry-After',60).code(429).send({error:'queue_full'});
+      return reply.code(202).send({...result.job,replayed:result.replayed});
+    } catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get<{Params:{id:string}}>('/v1/email-jobs/:id',{
+    schema:{params:object({id:uuidSchema},['id'])},onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId) return reply.code(401).send({error:'unauthorized'});
+    try {const job=queue.status(projectId,req.params.id);return job?reply.send(job):reply.code(404).send({error:'not_found'});}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/email-jobs',{
+    schema:{params:paramsProject},onRequest:onlyAdmin,
+  },async(req,reply)=>{
+    if(!store.projectExists(req.params.projectId)) return reply.code(404).send({error:'not_found'});
+    try {return {jobs:queue.list(req.params.projectId)};}
+    catch {return reply.code(503).send({error:'storage_unavailable'});}
+  });
+  let active:Promise<void>|undefined;
+  let timer:ReturnType<typeof setInterval>|undefined;
+  let closing=false;
+  async function processJob(){
+    const job=queue.take();
+    if(!job) return;
+    try {
+      const projectId=String(job.project_id);
+      if(!store.projects().some(p=>p.id===projectId&&Number(p.active)===1)){
+        queue.finish(job,'dead','project_deactivated');return;
+      }
+      const result=await dispatch(projectId,queue.decrypt(job),app.log);
+      const payload=result.payload as {error?:string;providerMessageId?:string};
+      if(result.status===202&&typeof payload.providerMessageId==='string'){
+        queue.finish(job,'accepted',null,payload.providerMessageId);return;
+      }
+      const error=payload.error??'delivery_state_unconfirmed';
+      // Only outcomes explicitly known not to have dispatched may be retried.
+      const retryable=(result.status===429&&error!=='auth_rate_limited')||
+        ['no_provider','all_provider_circuits_open','provider_unavailable'].includes(error);
+      if(retryable&&Number(job.attempts)<5){
+        const retryAfter=Number(result.headers['Retry-After']??0);
+        const delay=Math.max(2**Number(job.attempts),Number.isFinite(retryAfter)?Math.ceil(retryAfter):0);
+        queue.finish(job,'queued',error,null,delay);return;
+      }
+      const definitive=retryable||['provider_validation','provider_configuration','idempotency_conflict'].includes(error);
+      queue.finish(job,definitive?'dead':'uncertain',error);
+    } catch {
+      // Never requeue a job after an unexpected exception.
+      queue.finish(job,'uncertain','delivery_state_unconfirmed');
+    }
+  }
+  const tick=()=>{
+    if(closing||active) return;
+    active=processJob().catch(()=>{app.log.error('email queue processing failed');}).finally(()=>{active=undefined;});
+  };
+  app.addHook('onReady',async()=>{
+    timer=setInterval(tick,250);
+    timer.unref();
+  });
+  app.addHook('onClose',async()=>{
+    closing=true;
+    if(timer) clearInterval(timer);
+    await active;
+    events.close();queue.close();store.close();ledger.close();
+  });
+}
+}},['idempotencyKey'])},onRequest:authenticateProject,
+  },async(req,reply)=>{
+    const projectId=authenticatedProjects.get(req);
+    if(!projectId)return reply.code(401).send({error:'unauthorized'});
+    try{
+      const key=scopedKey(projectId,req.body.idempotencyKey),delivery=ledger.inspect(key);
+      if(!delivery)return reply.code(404).send({error:'not_found'});
+      const claim=ledger.acceptedClaimId(key);
+      return {...delivery,events:claim?events.eventsForAttempt(projectId,claim):[]};
+    }catch{return reply.code(503).send({error:'storage_unavailable'});}
   });
   app.post<{Body:EmailMessage}>('/v1/email-jobs',{
     schema:{body:emailSchema},onRequest:authenticateProject,
