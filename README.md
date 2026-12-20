@@ -2,7 +2,7 @@
 
 **Experimental open-source self-hosted email API.** Node.js 24 / pnpm 9.15.4.
 
-Supports a legacy single-provider Resend endpoint `POST /emails` and an opt-in managed API `POST /v1/emails` with project-scoped keys, AES-256-GCM-encrypted provider secrets and hybrid priority/weighted least-used Resend/Brevo routing with account-wide budgets and reusable credentials.
+Supports the managed API `POST /v1/emails` with project-scoped keys, AES-256-GCM-encrypted provider secrets and hybrid priority/weighted least-used Resend/Brevo routing with account-wide budgets and reusable credentials.
 
 Start (cross-platform, without requiring `pnpm` in `PATH`):
 
@@ -29,11 +29,12 @@ The root `test` and `typecheck` scripts invoke `corepack pnpm -r`, so they also 
 - [x] Persistent dispatch attempt history and managed metrics
 - [x] Mobile-first administrative console (Vite + TypeScript) at /dashboard
 - [ ] React component refactor and full self-service onboarding
-- [ ] Provider webhooks and delivery status
+- [x] Authenticated Resend/Brevo webhooks and project-scoped delivery event timeline
+- [ ] Live provider webhook homologation and dashboard integration
 - [x] Single-host encrypted durable queue, safe retries, DLQ and offline interruption recovery
 - [ ] Distributed queue and PostgreSQL
 - [x] Provider adapters extracted into pnpm workspace packages
 - [ ] Stable published SDK, adapter plugin registry and external compatibility tests
 - [ ] Benchmarks and production hardening
 
-The managed API is opt-in using `MAILMESH_MASTER_KEY` and `MAILMESH_ADMIN_KEY`. For the legacy API usage, see the implementation at `apps/api/src/http/app.ts`.
+Startup requires `MAILMESH_MASTER_KEY` and `MAILMESH_ADMIN_KEY`. Register provider credentials using the dashboard or admin API. The unversioned send and metrics routes were removed; use `/v1/emails` and `/v1/admin/metrics`.
