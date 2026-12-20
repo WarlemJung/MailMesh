@@ -24,7 +24,7 @@ Scope: managed TypeScript API, SQLite ledger and queue, Resend and Brevo adapter
 - `pnpm dashboard:typecheck`, `pnpm dashboard:build`: passed.
 - `pnpm audit --audit-level high`: no known vulnerabilities reported.
 - Real loopback HTTP smoke, 3 s at 10 requests/s: 30 requests, 24 distinct accepted dispatches, 3 intentional conflicts, 0 duplicates, 0 real emails. Exact counts independently cross-checked in the SQLite ledger.
-- GitHub CI checks out the immutable event commit and runs the same validation. The separate branch-push/fork-PR soak job runs for 600 seconds at 10 requests/s; inspect its run logs for the final result. Docker build and shutdown are verified by the CI test job (Docker unavailable in the local execution environment).
+- GitHub CI fetches the branch history and explicitly detaches/verifies the immutable event commit (compatible with the repository’s SHA-256 history) and runs the same validation. The separate branch-push/fork-PR soak job runs for 600 seconds at 10 requests/s; inspect its run logs for the final result. Docker build and shutdown are verified by the CI test job (Docker unavailable in the local execution environment).
 
 ## Deployment gates and limits
 

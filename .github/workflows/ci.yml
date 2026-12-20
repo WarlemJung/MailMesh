@@ -12,8 +12,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # checkout@v4 treats 64-character SHA-256 commit IDs as branch names.
+          # Fetch history by the branch ref and pin the event commit explicitly below.
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.head_ref || github.ref_name }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify and pin event commit
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git cat-file -e "$EXPECTED_COMMIT^{commit}"
+          git checkout --detach "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -59,8 +70,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # checkout@v4 treats 64-character SHA-256 commit IDs as branch names.
+          # Fetch history by the branch ref and pin the event commit explicitly below.
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.head_ref || github.ref_name }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify and pin event commit
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git cat-file -e "$EXPECTED_COMMIT^{commit}"
+          git checkout --detach "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
