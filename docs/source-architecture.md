@@ -7,7 +7,7 @@ MailMesh is a strict TypeScript pnpm monorepo. The API is an executable applicat
 - `packages/core`: provider-neutral `EmailMessage`, `EmailProviderAdapter`, `DeliveryResult`, `selectProvider` and the initial `MailMeshClient`. The API **does** import `@mailmesh/core`. Its TypeScript source export is intended for the monorepo and is not yet a stable published npm SDK.
 - `apps/api/src/http`: Fastify routes, request authentication, schema validation and dashboard static asset serving. `dashboard-routes.ts` is backend routing, distinct from the frontend in `apps/api/dashboard`.
 - `apps/api/src/control`: project registry, revocable keys, upstream accounts, reusable credentials and project-specific weighted bindings. The adapter registry defines the provider catalogue.
-- `apps/api/src/storage`: SQLite delivery ledger, idempotency, per-project quotas and reconciliation.
+- `apps/api/src/storage`: SQLite delivery ledger, idempotency, per-project quotas, reconciliation, encrypted durable queue and deduplicated webhook events.
 - `apps/api/src/resilience`: process-local circuit breaker.
 - `apps/api/src/server.ts`: application composition and runtime configuration.
 - `packages/adapters/resend` and `packages/adapters/brevo`: independently versionable provider adapter packages sharing core contracts and ProviderError.
@@ -18,4 +18,4 @@ The `packages/adapters/*` workspace pattern now matches two concrete packages. A
 
 ## Refactoring safety
 
-Directory changes must preserve API paths, authentication precedence, SQLite schema and idempotency hashes, quota isolation, provider timeout classification, CSP and Docker paths. Run `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`, `pnpm dashboard:typecheck`, `pnpm dashboard:build` and `docker build -t mailmesh:ci .` after each stage.
+Directory changes must preserve supported versioned API paths, authentication precedence, SQLite schema and idempotency hashes, quota isolation, provider timeout classification, CSP and Docker paths. Run `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`, `pnpm dashboard:typecheck`, `pnpm dashboard:build` and `docker build -t mailmesh:ci .` after each stage.
