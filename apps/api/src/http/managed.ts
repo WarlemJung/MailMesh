@@ -360,81 +360,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     return reply.code(result.status).send(result.payload);
   });
   app.post<{Body:{idempotencyKey:string}}>('/v1/deliveries/status',{
-    schema:{body:object({idempotencyKey:{type:'string',pattern:'^[a-zA-Z0-9._/-]{1,128},{
-    schema:{body:emailSchema},onRequest:authenticateProject,
-  },async(req,reply)=>{
-    const projectId=authenticatedProjects.get(req);
-    if(!projectId) return reply.code(401).send({error:'unauthorized'});
-    try {
-      const result=queue.enqueue(projectId,{...req.body,idempotencyKey:scopedKey(projectId,req.body.idempotencyKey)});
-      if(result.kind==='conflict') return reply.code(409).send({error:'idempotency_conflict'});
-      if(result.kind==='full') return reply.header('Retry-After',60).code(429).send({error:'queue_full'});
-      return reply.code(202).send({...result.job,replayed:result.replayed});
-    } catch {return reply.code(503).send({error:'storage_unavailable'});}
-  });
-  app.get<{Params:{id:string}}>('/v1/email-jobs/:id',{
-    schema:{params:object({id:uuidSchema},['id'])},onRequest:authenticateProject,
-  },async(req,reply)=>{
-    const projectId=authenticatedProjects.get(req);
-    if(!projectId) return reply.code(401).send({error:'unauthorized'});
-    try {const job=queue.status(projectId,req.params.id);return job?reply.send(job):reply.code(404).send({error:'not_found'});}
-    catch {return reply.code(503).send({error:'storage_unavailable'});}
-  });
-  app.get<{Params:{projectId:string}}>('/v1/admin/projects/:projectId/email-jobs',{
-    schema:{params:paramsProject},onRequest:onlyAdmin,
-  },async(req,reply)=>{
-    if(!store.projectExists(req.params.projectId)) return reply.code(404).send({error:'not_found'});
-    try {return {jobs:queue.list(req.params.projectId)};}
-    catch {return reply.code(503).send({error:'storage_unavailable'});}
-  });
-  let active:Promise<void>|undefined;
-  let timer:ReturnType<typeof setInterval>|undefined;
-  let closing=false;
-  async function processJob(){
-    const job=queue.take();
-    if(!job) return;
-    try {
-      const projectId=String(job.project_id);
-      if(!store.projects().some(p=>p.id===projectId&&Number(p.active)===1)){
-        queue.finish(job,'dead','project_deactivated');return;
-      }
-      const result=await dispatch(projectId,queue.decrypt(job),app.log);
-      const payload=result.payload as {error?:string;providerMessageId?:string};
-      if(result.status===202&&typeof payload.providerMessageId==='string'){
-        queue.finish(job,'accepted',null,payload.providerMessageId);return;
-      }
-      const error=payload.error??'delivery_state_unconfirmed';
-      // Only outcomes explicitly known not to have dispatched may be retried.
-      const retryable=(result.status===429&&error!=='auth_rate_limited')||
-        ['no_provider','all_provider_circuits_open','provider_unavailable'].includes(error);
-      if(retryable&&Number(job.attempts)<5){
-        const retryAfter=Number(result.headers['Retry-After']??0);
-        const delay=Math.max(2**Number(job.attempts),Number.isFinite(retryAfter)?Math.ceil(retryAfter):0);
-        queue.finish(job,'queued',error,null,delay);return;
-      }
-      const definitive=retryable||['provider_validation','provider_configuration','idempotency_conflict'].includes(error);
-      queue.finish(job,definitive?'dead':'uncertain',error);
-    } catch {
-      // Never requeue a job after an unexpected exception.
-      queue.finish(job,'uncertain','delivery_state_unconfirmed');
-    }
-  }
-  const tick=()=>{
-    if(closing||active) return;
-    active=processJob().catch(()=>{app.log.error('email queue processing failed');}).finally(()=>{active=undefined;});
-  };
-  app.addHook('onReady',async()=>{
-    timer=setInterval(tick,250);
-    timer.unref();
-  });
-  app.addHook('onClose',async()=>{
-    closing=true;
-    if(timer) clearInterval(timer);
-    await active;
-    events.close();queue.close();store.close();ledger.close();
-  });
-}
-}},['idempotencyKey'])},onRequest:authenticateProject,
+    schema:{body:object({idempotencyKey:{type:'string',pattern:'^[a-zA-Z0-9._/-]{1,128}$'}},['idempotencyKey'])},onRequest:authenticateProject,
   },async(req,reply)=>{
     const projectId=authenticatedProjects.get(req);
     if(!projectId)return reply.code(401).send({error:'unauthorized'});
@@ -516,6 +442,6 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     closing=true;
     if(timer) clearInterval(timer);
     await active;
-    queue.close();store.close();ledger.close();
+    events.close();queue.close();store.close();ledger.close();
   });
 }
