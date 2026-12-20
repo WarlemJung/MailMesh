@@ -500,3 +500,48 @@ describe('Brevo adapter',()=>{
     expect(String(calls[0]?.init?.body)).not.toContain('test-secret');
   });
 });
+
+
+describe('managed-only HTTP regression coverage',()=>{
+  it('rejects malformed payloads before invoking an adapter',async()=>{
+    let calls=0;
+    const {app}=setup(()=>({id:'stub',send:async()=>{calls++;return {accepted:true,providerMessageId:'ok'};}}));
+    const id=await project(app),key=await issueKey(app,id);
+    await addProvider(app,id,'resend',0,'test-provider-token');
+    const headers={authorization:'Bearer '+key.token};
+    for(const change of [{to:[]},{from:'invalid'},{subject:'a\nb'},{idempotencyKey:''},{extra:true}]){
+      expect((await app.inject({method:'POST',url:'/v1/emails',headers,payload:{...sender,...change}})).statusCode).toBe(400);
+    }
+    expect(calls).toBe(0);
+  });
+  it('shares reservations and quota across connections and replays after restart',async()=>{
+    const dir=mkdtempSync(join(tmpdir(),'mm-managed-restart-'));dirs.push(dir);
+    const masterKey=randomBytes(32).toString('base64url');
+    let calls=0,complete!:(value:{accepted:true;providerMessageId:string})=>void;
+    const start=()=>{
+      const app=buildApp();apps.push(app);
+      attachManagedRoutes(app,{adminKey:ADMIN,masterKey,controlDb:join(dir,'control.sqlite'),ledgerDb:join(dir,'ledger.sqlite'),daily:1,
+        adapterFactory:()=>({id:'stub',send:async()=>{calls++;return new Promise<{accepted:true;providerMessageId:string}>(resolve=>{complete=resolve;});}})});
+      return app;
+    };
+    const first=start(),second=start();
+    const id=await project(first),key=await issueKey(first,id);
+    await addProvider(first,id,'resend',0,'test-provider-token');
+    const headers={authorization:'Bearer '+key.token};
+    const send=(app:ReturnType<typeof buildApp>,payload=sender)=>app.inject({method:'POST',url:'/v1/emails',headers,payload});
+    const pending=send(first);
+    try{
+      for(let i=0;i<100&&calls===0;i++)await new Promise(resolve=>setTimeout(resolve,10));
+      expect(calls).toBe(1);
+      expect((await send(second)).statusCode).toBe(409);
+    }finally{complete?.({accepted:true,providerMessageId:'original'});}
+    expect((await pending).statusCode).toBe(202);
+    await first.close();apps.splice(apps.indexOf(first),1);
+    await second.close();apps.splice(apps.indexOf(second),1);
+    const restarted=start();
+    expect((await send(restarted)).json()).toMatchObject({providerMessageId:'original',replayed:true});
+    expect((await send(restarted,{...sender,subject:'changed'})).statusCode).toBe(409);
+    expect((await send(restarted,{...sender,idempotencyKey:'another'})).statusCode).toBe(429);
+    expect(calls).toBe(1);
+  });
+});
