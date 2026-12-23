@@ -87,8 +87,21 @@ try{
   const token=await evaluate<string>('document.querySelector("#generated-key").textContent');
   await tab('send');await fill('#send-key',token);await fill('#send-from','sender@example.invalid');await fill('#send-to','receiver@example.invalid');await fill('#send-mode','queue');await click('#send-test-submit');await contains('#send-receipt','Job:');
   const receipt=await evaluate<string>('document.querySelector("#send-receipt").textContent'),key=receipt.split('Chave de idempotência: ')[1]!.split(' · ')[0]!;
-  await tab('operations');await sleep(500);await click('#refresh-operations');await contains('#job-list','Aceito');
+  await tab('operations');
+  const projectId=await evaluate<string>('document.querySelector("#audit-project").value');
+  await waitFor(async()=>{
+    const response=await fetch(base+'/v1/admin/projects/'+encodeURIComponent(projectId)+'/deliveries/inspect',{method:'POST',headers:{authorization:'Bearer '+admin,'content-type':'application/json'},body:JSON.stringify({idempotencyKey:key})});
+    return response.ok&&(await response.json() as {phase:string}).phase==='accepted';
+  },'ledger accepted queued delivery');
+  await click('#refresh-operations');await contains('#job-list','Aceito');
   await fill('#inspect-key',key);await submit('inspect-delivery');await contains('#inspect-result','Aceito');
+  // A refresh must not invalidate an inspection for the same project and key.
+  await evaluate('(()=>{const original=window.fetch;let release;const gate=new Promise(r=>release=r);window.__releaseMetrics=release;window.fetch=async (...args)=>{if(String(args[0]).endsWith("/v1/admin/metrics"))await gate;return original(...args);};window.__restoreFetch=()=>{window.fetch=original;};})()');
+  await click('#refresh-operations');
+  await fill('#inspect-key',key);await submit('inspect-delivery');await contains('#inspect-result','Aceito');
+  await evaluate('window.__releaseMetrics();window.__restoreFetch()');
+  await contains('#job-list','Aceito');
+  await contains('#inspect-result','Aceito');
   await contains('#backup-list','snapshot-');await click('#backup-create');await waitFor(()=>evaluate<boolean>('document.querySelectorAll("#backup-list .record").length===2'),'manual snapshot');
   const fake=await fetch(base+'/v1/emails',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({from:'sender@example.invalid',to:['recipient@example.invalid'],subject:'uncertain',text:'stub',idempotencyKey:'browser-uncertain'})});
   if(fake.status!==502)throw Error('Expected simulated uncertain response');
