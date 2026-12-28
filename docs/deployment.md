@@ -9,6 +9,21 @@ MailMesh's managed API is built for **one host, one API process**, local SQLite 
 5. Check: `curl http://127.0.0.1:3000/ready`.
 6. Configure projects and upstream provider credentials using the [managed API](managed-api.md) or `/dashboard`.
 
+## Upgrades and shutdown
+
+Stop the old worker and back up both databases and the original master key before upgrading.
+The first startup checks legacy encrypted credentials, webhook secrets and retained jobs, then
+writes a separate key verifier in each database. A mismatch blocks startup before any job is taken.
+For a legacy installation with project keys but no encrypted records, supply an existing project
+token via `MAILMESH_UPGRADE_PROJECT_KEY` for the first start only. Remove it from the environment
+afterward and recreate the container. Never generate a replacement master key to troubleshoot
+an existing deployment. If verification fails, keep the worker stopped and review the original
+keys and matching snapshot pair.
+
+Compose allows 45 seconds to stop. Shutdown stops queue polling and scheduled backups,
+lets active provider requests settle and prevents new fallback calls. Allow additional time
+on hosts with long synchronous backups. After forced termination follow the offline recovery procedure.
+
 ## Runtime hardening
 
 The multi-stage Docker image builds and tests the TypeScript workspaces in a separate stage; only compiled JavaScript/declarations, production dependencies and compiled dashboard assets enter the non-root runtime. The runtime runs Node as PID 1. Compose uses a loopback port, read-only root filesystem, writable /data and /backups volumes, /tmp tmpfs, dropped capabilities, no-new-privileges, bounded logs and configurable CPU/memory limits (defaults 1 CPU and 512 MiB).

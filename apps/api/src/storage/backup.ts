@@ -84,11 +84,29 @@ export function createBackupManager(config:BackupConfig,sources:Sources){
     try{const manifest=loadManifest(join(root,name));return manifest.id===name?[manifest]:[];}catch{return [];}
   });
   let failure:string|null=null,lastAttempt:string|null=null;
+  let consecutiveFailures=0;
+  let lastVerified:Snapshot|undefined;
+  // Verify the most recent usable backup on boot. Metrics reads should never
+  // scan a whole SQLite database on the request thread.
+  for(const snapshot of list()){
+    try {lastVerified=verifySnapshot(join(root,snapshot.id));break;}
+    catch {continue;}
+  }
+  function present(){
+    return lastVerified && [...files,'manifest.json'].every(file=>existsSync(join(root,lastVerified!.id,file)));
+  }
+  function metrics(){
+    const ageSeconds=lastVerified ? Math.max(0,Math.floor((Date.now()-Date.parse(lastVerified.createdAt))/1000)) : null;
+    const stale=!present() || ageSeconds===null || ageSeconds>config.intervalSeconds+60;
+    return {enabled:true,ageSeconds,consecutiveFailures,stale,alert:stale||consecutiveFailures>=2};
+  }
   function create(){
     lastAttempt=new Date().toISOString();
     const id='snapshot-'+String(Date.now()).padStart(13,'0')+'-'+randomUUID();
-    const temporary=mkdtempSync(join(root,'.partial-')),destination=join(root,id);
+    const destination=join(root,id);
+    let temporary:string|undefined;
     try{
+      temporary=mkdtempSync(join(root,'.partial-'));
       const manifest:Snapshot={version:1,id,createdAt:lastAttempt,files:{
         'control.sqlite':snapshotFile(sources.controlDb,join(temporary,'control.sqlite'),'control.sqlite'),
         'ledger.sqlite':snapshotFile(sources.ledgerDb,join(temporary,'ledger.sqlite'),'ledger.sqlite'),
@@ -101,12 +119,20 @@ export function createBackupManager(config:BackupConfig,sources:Sources){
         const dir=join(root,snapshot.id);
         if(readdirSync(dir).sort().join(',')==='control.sqlite,ledger.sqlite,manifest.json')rmSync(dir,{recursive:true});
       }
-      syncDirectory(root);failure=null;return manifest;
+      syncDirectory(root);
+      lastVerified=manifest;
+      consecutiveFailures=0;
+      failure=null;
+      return manifest;
     }catch(error){
-      failure='backup_failed';rmSync(temporary,{recursive:true,force:true});throw error;
+      failure='backup_failed';
+      consecutiveFailures++;
+      if(temporary)rmSync(temporary,{recursive:true,force:true});
+      throw error;
     }
   }
-  return {create,status:()=>({enabled:true,intervalSeconds:config.intervalSeconds,retain:config.retain,lastAttempt,lastError:failure,snapshots:list()})};
+  return {create,metrics,due:()=>!lastVerified||!present()||Date.now()-Date.parse(lastVerified.createdAt)>=config.intervalSeconds*1000,
+    status:()=>({...metrics(),intervalSeconds:config.intervalSeconds,retain:config.retain,lastAttempt,lastError:failure,snapshots:list()})};
 }
 
 /** Restore only to a NEW private directory. Never replace live DBs. All queued

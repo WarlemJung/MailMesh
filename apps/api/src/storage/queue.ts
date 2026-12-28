@@ -1,3 +1,4 @@
+import { keyCheck } from './key-check.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { EmailMessage } from '@mailmesh/core';
@@ -6,8 +7,11 @@ import {hashKey,deliveryFingerprint,queueFingerprint} from './idempotency.js';
 
 type State = 'queued'|'processing'|'accepted'|'dead'|'uncertain';
 type Row = Record<string, unknown>;
+// Keep attempts monotonic as the ownership fence, even when a provider
+// could not be contacted. Only actual processing attempts count towards DLQ.
+export const attemptCount = (row:Row) => Number(row.attempts)-Number(row.deferrals??0);
 const metadata = (row:Row) => ({
-  jobId:String(row.id), state:String(row.state) as State, attempts:Number(row.attempts),
+  jobId:String(row.id), state:String(row.state) as State, attempts:attemptCount(row),
   availableAt:Number(row.available_at), createdAt:Number(row.created_at),
   updatedAt:Number(row.updated_at), error:row.error === null ? null : String(row.error),
   providerMessageId:row.provider_message_id === null ? null : String(row.provider_message_id),
@@ -21,9 +25,20 @@ export function openQueue(path:string, masterKey:Buffer) {
   try {
     db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;");
     db.exec("CREATE TABLE IF NOT EXISTS email_jobs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, scoped_key TEXT NOT NULL, fingerprint TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','processing','accepted','dead','uncertain')), payload TEXT, nonce TEXT, tag TEXT, attempts INTEGER NOT NULL DEFAULT 0, available_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, error TEXT, provider_message_id TEXT, UNIQUE(project_id,scoped_key)); CREATE INDEX IF NOT EXISTS ix_email_jobs_ready ON email_jobs(state,available_at,created_at); CREATE INDEX IF NOT EXISTS ix_email_jobs_project ON email_jobs(project_id,state);");
+    if(!db.prepare('PRAGMA table_info(email_jobs)').all().some(c=>c.name==='deferrals'))
+      db.exec('ALTER TABLE email_jobs ADD COLUMN deferrals INTEGER NOT NULL DEFAULT 0');
   } catch(error) {db.close();throw error;}
   const aad=(projectId:string,id:string)=>Buffer.from(JSON.stringify([projectId,id]));
   return {
+    masterCheck: keyCheck(db,masterKey,'ledger'),
+    verifyLegacyPayloads() {
+      let verified=false;
+      for(const row of db.prepare('SELECT * FROM email_jobs WHERE payload IS NOT NULL').iterate()){
+        this.decrypt(row);
+        verified=true;
+      }
+      return verified;
+    },
     enqueue(projectId:string,message:EmailMessage) {
       const fingerprint=queueFingerprint(masterKey,message);
       db.exec('BEGIN IMMEDIATE');
@@ -77,6 +92,20 @@ export function openQueue(path:string, masterKey:Buffer) {
       decipher.setAAD(aad(String(row.project_id),String(row.id)));
       decipher.setAuthTag(Buffer.from(String(row.tag),'base64'));
       return JSON.parse(Buffer.concat([decipher.update(Buffer.from(String(row.payload),'base64')),decipher.final()]).toString('utf8')) as EmailMessage;
+    },
+    defer(row:Row,error:string,delay:number) {
+      const timestamp=now();
+      const result=db.prepare(`UPDATE email_jobs SET state='queued',deferrals=deferrals+1,
+        error=?,available_at=?,updated_at=? WHERE id=? AND state='processing' AND attempts=?`)
+        .run(error,timestamp+delay,timestamp,String(row.id),Number(row.attempts));
+      if(Number(result.changes)!==1) throw new Error('Queue reservation ownership lost');
+    },
+    quarantineUnreadable(row:Row) {
+      // No network call was made. Preserve all ciphertext for offline repair.
+      const result=db.prepare(`UPDATE email_jobs SET state='uncertain',error='payload_unreadable',
+        updated_at=? WHERE id=? AND state='processing' AND attempts=?`)
+        .run(now(),String(row.id),Number(row.attempts));
+      if(Number(result.changes)!==1) throw new Error('Queue reservation ownership lost');
     },
     finish(row:Row,state:Exclude<State,'processing'>,error:string|null=null,providerMessageId:string|null=null,delay=0) {
       const timestamp=now();

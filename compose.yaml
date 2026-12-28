@@ -2,6 +2,7 @@ services:
   mailmesh:
     build: .
     restart: unless-stopped
+    stop_grace_period: 45s
     ports:
       - "127.0.0.1:3000:3000"
     environment:
@@ -11,6 +12,7 @@ services:
       MAILMESH_CONTROL_DB: /data/mailmesh.control.sqlite
       MAILMESH_ADMIN_KEY: ${MAILMESH_ADMIN_KEY:?Provide a long random admin key}
       MAILMESH_MASTER_KEY: ${MAILMESH_MASTER_KEY:?Provide a base64url encoded 32-byte key}
+      MAILMESH_UPGRADE_PROJECT_KEY: ${MAILMESH_UPGRADE_PROJECT_KEY:-}
       MAILMESH_BACKUP_DIR: ${MAILMESH_BACKUP_DIR:-/backups}
       MAILMESH_BACKUP_INTERVAL_SECONDS: ${MAILMESH_BACKUP_INTERVAL_SECONDS:-86400}
       MAILMESH_BACKUP_RETAIN: ${MAILMESH_BACKUP_RETAIN:-7}

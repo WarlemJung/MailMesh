@@ -5,7 +5,7 @@ import type { EmailMessage, EmailProviderAdapter } from '@mailmesh/core';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { openControl, type ProviderKind, type ProviderConfig } from '../control/store.js';
 import { openLedger } from '../storage/ledger.js';
-import { openQueue } from '../storage/queue.js';
+import { attemptCount, openQueue } from '../storage/queue.js';
 import { openWebhookEvents } from '../storage/webhooks.js';
 import { registerWebhookRoutes,validWebhookSecret } from './webhooks.js';
 import { ProviderError } from '@mailmesh/core';
@@ -28,6 +28,7 @@ export type ManagedOptions = {
   ledgerDb: string;
   masterKey: string; // base64url-encoded 32-byte key
   adminKey: string;
+  upgradeProjectKey?: string;
   perMinute?: number;
   daily?: number;
   backup?: BackupConfig;
@@ -45,6 +46,18 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const store = openControl(options.controlDb, masterKey);
   const ledger = openLedger(options.ledgerDb,masterKey);
   const queue = openQueue(options.ledgerDb,masterKey);
+  try {
+    const controlVerified=store.masterCheck.verified();
+    const ledgerVerified=queue.masterCheck.verified();
+    const queueVerified=ledgerVerified || queue.verifyLegacyPayloads();
+    if(!controlVerified) store.verifyLegacySecrets(queueVerified,options.upgradeProjectKey);
+    store.masterCheck.pin();
+    queue.masterCheck.pin();
+  } catch(error) {
+    queue.close();ledger.close();store.close();
+    if(error instanceof Error && error.message.includes('MAILMESH_')) throw error;
+    throw Error('Failed to verify MAILMESH_MASTER_KEY and existing encrypted data');
+  }
   const events=openWebhookEvents(options.ledgerDb,masterKey);
   let backup:ReturnType<typeof createBackupManager>|undefined;
   try{if(options.backup)backup=createBackupManager(options.backup,options);}catch(error){events.close();queue.close();store.close();ledger.close();throw error;}
@@ -53,7 +66,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   const adminFailures = new AuthFailureLimiter();
   const projectFailures = new AuthFailureLimiter();
   app.decorate('managedReadiness', () => {
-    try { return ledger.ready() && queue.ready() && Array.isArray(store.projects()); }
+    try { return !closing && ledger.ready() && queue.ready() && Array.isArray(store.projects()); }
     catch { return false; }
   });
 
@@ -170,7 +183,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     const binding=store.attachCredential(req.params.projectId,req.body.credentialId,req.body.priority,req.body.weight);
     return binding?reply.code(201).send(binding):reply.code(409).send({error:'credential_link_unavailable'});
   });
-  app.get('/v1/admin/metrics',{onRequest:onlyAdmin},async()=>({routing:routingMetrics,webhooks:webhookMetrics,accounts:ledger.accountUsage(),circuits:breaker.snapshot(),accountCircuits:accountCooldown.snapshot()}));
+  app.get('/v1/admin/metrics',{onRequest:onlyAdmin},async()=>({backup:backup?.metrics()??{enabled:false},routing:routingMetrics,webhooks:webhookMetrics,accounts:ledger.accountUsage(),circuits:breaker.snapshot(),accountCircuits:accountCooldown.snapshot()}));
   app.post<{Params:{projectId:string};Body:{kind:ProviderKind;priority:number;token:string;accountId?:string;weight?:number}}>('/v1/admin/projects/:projectId/providers', {
     schema: {params:paramsProject, body:object({
       kind:kindSchema,
@@ -248,12 +261,12 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   });
   // One delivery engine for synchronous HTTP and the durable worker.
   async function dispatch(projectId:string,message:EmailMessage,log:FastifyRequest['log'],jobId?:string) {
-    let status=200;
+    let status=200, dispatched=false;
     const headers:Record<string,string>={};
     const reply={
       code(value:number){status=value;return reply;},
       header(name:string,value:string|number){headers[name]=String(value);return reply;},
-      send(payload:unknown){return {status,headers,payload};},
+      send(payload:unknown){return {status,headers,payload,dispatched};},
     };
     // Replay must not depend on circuit health or current provider configuration.
     // This read-only lookup cannot create pending claims or consume quota.
@@ -269,7 +282,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     let providers:ProviderConfig[];
     try { providers=store.activeProviders(projectId); }
     catch { return reply.code(503).send({error:'storage_unavailable'}); }
-    if (!providers.length) return reply.code(503).send({error:'no_provider'});
+    if (!providers.length) return reply.header('Retry-After',60).code(503).send({error:'no_provider'});
     const retrySeconds=(candidates:ProviderConfig[])=>{
       const waits=candidates.map(p=>Math.max(accountCooldown.retryAfter(p.accountId),breaker.retryAfter(p.id),ledger.accountRetry(p,recipientCount(message))));
       // A cooldown may have expired while awaiting another upstream response.
@@ -281,7 +294,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     if (!providers.length) {
       const cooldowns=allProviders.map(p=>accountCooldown.retryAfter(p.accountId)).filter(n=>n>0);
       if(cooldowns.length) return reply.header('Retry-After',retrySeconds(allProviders)).code(429).send({error:'provider_rate_limit'});
-      return reply.code(503).send({error:'all_provider_circuits_open'});
+      return reply.header('Retry-After',retrySeconds(allProviders)).code(503).send({error:'all_provider_circuits_open'});
     }
     let claim;
     try { claim=ledger.claim(message,perMinute,daily,projectId,jobId); }
@@ -292,6 +305,11 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
     let safeError='provider_unavailable', sawRateLimit=false;
     const tried=new Set<string>(),configurationRejected=new Set<string>();
     while (true) {
+      // Drain an in-flight call, but never start another fallback on shutdown.
+      if(closing) {
+        safeError='provider_unavailable';
+        break;
+      }
       let reservation;
       try {
         // Reload after every definitive rejection so administrative disable/priority
@@ -321,6 +339,7 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
       }
       const generation=breaker.generation(provider.id);
       try {
+        dispatched=true;
         const result=await factory(provider.kind,provider.token).send(message);
         if (!result.accepted) {
           breaker.failure(provider.id,undefined,generation);
@@ -443,12 +462,19 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   async function processJob(){
     const job=queue.take();
     if(!job) return;
+    let message:EmailMessage;
+    try {message=queue.decrypt(job);}
+    catch {
+      app.log.error({jobId:String(job.id)},'queue payload unreadable; offline review required');
+      queue.quarantineUnreadable(job);
+      return;
+    }
     try {
       const projectId=String(job.project_id);
       if(!store.projects().some(p=>p.id===projectId&&Number(p.active)===1)){
         queue.finish(job,'dead','project_deactivated');return;
       }
-      const result=await dispatch(projectId,queue.decrypt(job),app.log,String(job.id));
+      const result=await dispatch(projectId,message,app.log,String(job.id));
       const payload=result.payload as {error?:string;providerMessageId?:string};
       if(result.status===202&&typeof payload.providerMessageId==='string'){
         queue.finish(job,'accepted',null,payload.providerMessageId);return;
@@ -457,9 +483,13 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
       // Only outcomes explicitly known not to have dispatched may be retried.
       const retryable=(result.status===429&&error!=='auth_rate_limited')||
         ['no_provider','all_provider_circuits_open','provider_unavailable'].includes(error);
-      if(retryable&&Number(job.attempts)<5){
-        const retryAfter=Number(result.headers['Retry-After']??0);
-        const delay=Math.max(2**Number(job.attempts),Number.isFinite(retryAfter)?Math.ceil(retryAfter):0);
+      const retryAfter=Number(result.headers['Retry-After']??0);
+      if(retryable && !result.dispatched) {
+        queue.defer(job,error,Math.max(1,Math.ceil(retryAfter)));
+        return;
+      }
+      if(retryable&&attemptCount(job)<5){
+        const delay=Math.max(2**attemptCount(job),Number.isFinite(retryAfter)?Math.ceil(retryAfter):0);
         queue.finish(job,'queued',error,null,delay);return;
       }
       const definitive=retryable||['provider_validation','provider_configuration','idempotency_conflict'].includes(error);
@@ -476,19 +506,23 @@ export function attachManagedRoutes(app: FastifyInstance, options: ManagedOption
   let backupTimer:ReturnType<typeof setInterval>|undefined;
   const backupTick=()=>{
     if(closing||!backup)return;
-    try{const latest=backup.status().snapshots[0];
-      if(!latest||Date.now()-Date.parse(latest.createdAt)>=options.backup!.intervalSeconds*1000)backup.create();
-    }catch{app.log.error('scheduled database backup failed');}
+    try {
+      if(backup.due()) backup.create();
+    } catch {
+      app.log.error(backup.metrics(),'scheduled database backup failed');
+    }
   };
   app.addHook('onReady',async()=>{
     if(backup){backupTick();backupTimer=setInterval(backupTick,Math.min(options.backup!.intervalSeconds,60)*1000);backupTimer.unref();}
     timer=setInterval(tick,250);
     timer.unref();
   });
-  app.addHook('onClose',async()=>{
+  app.addHook('preClose',async()=>{
     closing=true;
     if(timer) clearInterval(timer);
     if(backupTimer)clearInterval(backupTimer);
+  });
+  app.addHook('onClose',async()=>{
     await active;
     events.close();queue.close();store.close();ledger.close();
   });

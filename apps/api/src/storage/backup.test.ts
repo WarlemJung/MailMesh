@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {mkdtempSync,rmSync,readFileSync,writeFileSync,readdirSync,existsSync,statSync} from 'node:fs';
+import {renameSync,mkdtempSync,rmSync,readFileSync,writeFileSync,readdirSync,existsSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
@@ -67,6 +67,9 @@ describe('verified backup and offline restoration',()=>{
     const s=await setup();await s.app.close();apps.splice(apps.indexOf(s.app),1);
     const manager=createBackupManager(s.backup,s.options);
     rmSync(s.options.ledgerDb);expect(()=>manager.create()).toThrow();
+    expect(manager.metrics()).toMatchObject({alert:false,consecutiveFailures:1});
+    expect(()=>manager.create()).toThrow();
+    expect(manager.metrics()).toMatchObject({alert:true,consecutiveFailures:2});
     expect(manager.status().snapshots).toHaveLength(1);expect(manager.status().lastError).toBe('backup_failed');
     expect(readdirSync(s.backup.directory).some(n=>n.startsWith('.partial-'))).toBe(false);
   });
@@ -85,5 +88,24 @@ describe('verified backup and offline restoration',()=>{
     expect(parseBackupConfig({})).toBeUndefined();
     expect(()=>parseBackupConfig({MAILMESH_BACKUP_DIR:s.dir,MAILMESH_BACKUP_RETAIN:'0'})).toThrow();
     expect(()=>parseBackupConfig({MAILMESH_BACKUP_DIR:s.dir,MAILMESH_BACKUP_INTERVAL_SECONDS:'5'})).toThrow();
+  });
+  it('reports stale snapshots and consecutive failures independently of readiness',async()=>{
+    vi.useFakeTimers({toFake:['Date']});
+    const s=await setup();
+    const metrics=async()=>(await s.app.inject({url:'/v1/admin/metrics',headers})).json().backup;
+    expect(await metrics()).toMatchObject({enabled:true,ageSeconds:0,alert:false});
+    vi.setSystemTime(Date.now()+121000);
+    expect(await metrics()).toMatchObject({stale:true,ageSeconds:121,alert:true});
+    const create=()=>s.app.inject({method:'POST',url:'/v1/admin/backups',headers});
+    expect((await create()).statusCode).toBe(201);
+    renameSync(s.backup.directory,s.backup.directory+'-offline');
+    for(let n=1;n<=2;n++){
+      expect((await create()).statusCode).toBe(503);
+      expect(await metrics()).toMatchObject({consecutiveFailures:n,alert:true,stale:true});
+    }
+    expect((await s.app.inject('/ready')).statusCode).toBe(200);
+    renameSync(s.backup.directory+'-offline',s.backup.directory);
+    expect((await create()).statusCode).toBe(201);
+    expect(await metrics()).toMatchObject({consecutiveFailures:0,stale:false,alert:false});
   });
 });

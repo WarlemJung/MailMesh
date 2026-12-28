@@ -192,4 +192,120 @@ describe('durable queue',()=>{
     await vi.waitFor(async()=>{expect((await app.inject({url,headers:a.headers})).json().state).toBe('uncertain');},{timeout:4000});
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it.each([false,true])('refuses a different master key before consuming jobs (legacy=%s)',async legacy=>{
+    const {app,a,path}=await setup(async()=>{throw Error('unexpected dispatch');});
+    await app.close();
+    const q=openQueue(path,master);
+    q.enqueue(a.id,message);
+    q.close();
+    if(legacy){
+      for(const file of [path,path+'.control']){
+        const db=new DatabaseSync(file);
+        db.exec('DROP TABLE master_check');
+        db.close();
+      }
+    }
+    const start=(key:Buffer)=>{
+      const next=buildApp();
+      attachManagedRoutes(next,{controlDb:path+'.control',ledgerDb:path,adminKey:admin,masterKey:key.toString('base64url'),
+        adapterFactory:()=>({id:'stub',send:async()=>{throw Error('unexpected dispatch');}})});
+      return next;
+    };
+    expect(()=>start(randomBytes(32))).toThrow('MAILMESH_MASTER_KEY');
+    const db=new DatabaseSync(path);
+    expect(db.prepare('SELECT state,attempts,payload IS NOT NULL AS preserved FROM email_jobs').get())
+      .toMatchObject({state:'queued',attempts:0,preserved:1});
+    db.close();
+    const reopened=start(master);
+    await reopened.close();
+    expect(()=>start(randomBytes(32))).toThrow('MAILMESH_MASTER_KEY');
+  });
+  it('requires proof when only legacy project keys remain',async()=>{
+    const {app,a,path}=await setup(async()=>{throw Error('unexpected dispatch');});
+    await app.close();
+    const control=new DatabaseSync(path+'.control');
+    control.exec('DROP TABLE master_check; DELETE FROM providers; DELETE FROM provider_credentials');
+    control.close();
+    const ledger=new DatabaseSync(path);
+    ledger.exec('DROP TABLE master_check');
+    ledger.close();
+    const options={controlDb:path+'.control',ledgerDb:path,adminKey:admin,masterKey:master.toString('base64url')};
+    expect(()=>attachManagedRoutes(buildApp(),options)).toThrow('MAILMESH_UPGRADE_PROJECT_KEY');
+    expect(()=>attachManagedRoutes(buildApp(),{...options,upgradeProjectKey:'invalid'})).toThrow('MAILMESH_UPGRADE_PROJECT_KEY');
+    const upgraded=buildApp();
+    attachManagedRoutes(upgraded,{...options,upgradeProjectKey:a.headers.authorization.slice(7)});
+    await upgraded.close();
+    const again=buildApp();
+    attachManagedRoutes(again,options);
+    await again.close();
+  });
+  it('keeps ownership fenced across deferrals',()=>{
+    const q=openQueue(dbPath(),master);
+    try{
+      q.enqueue('project-a',message);
+      const first=q.take()!;
+      q.defer(first,'all_provider_circuits_open',0);
+      const next=q.take()!;
+      expect(()=>q.finish(first,'dead')).toThrow('ownership');
+      q.finish(next,'accepted',null,'ok');
+      expect(q.status('project-a',String(next.id))).toMatchObject({attempts:1,state:'accepted'});
+    } finally {q.close();}
+  });
+  it('quarantines unreadable ciphertext without erasing it or calling a provider',async()=>{
+    const send=vi.fn(async()=>({accepted:true,providerMessageId:'unused'}));
+    const {app,a,path}=await setup(send);
+    const first=await app.inject({method:'POST',url:'/v1/email-jobs',headers:a.headers,payload:message});
+    const db=new DatabaseSync(path);
+    try {
+      db.exec("UPDATE email_jobs SET tag='broken'");
+      await vi.waitFor(async()=>{
+        const status=await app.inject({url:'/v1/email-jobs/'+first.json().jobId,headers:a.headers});
+        expect(status.json()).toMatchObject({state:'uncertain',error:'payload_unreadable'});
+      },{timeout:4000});
+      expect(db.prepare('SELECT payload,nonce,tag FROM email_jobs').get())
+        .toMatchObject({payload:expect.any(String),nonce:expect.any(String),tag:'broken'});
+      expect(send).not.toHaveBeenCalled();
+    } finally {db.close();}
+  });
+  it('waits out a full open circuit without using the job retry budget',async()=>{
+    vi.useFakeTimers({toFake:['Date','setInterval','clearInterval']});
+    try{
+      const send=vi.fn(async()=>({accepted:true,providerMessageId:'recovered'}));
+      for(let i=0;i<3;i++)send.mockRejectedValueOnce(new ProviderError(500));
+      const {app,a}=await setup(send);
+      for(let i=0;i<3;i++){
+        const result=await app.inject({method:'POST',url:'/v1/emails',headers:a.headers,
+          payload:{...message,idempotencyKey:'before-'+i}});
+        expect(result.statusCode).toBe(502);
+      }
+      const first=await app.inject({method:'POST',url:'/v1/email-jobs',headers:a.headers,payload:message});
+      const status=async()=>(await app.inject({url:'/v1/email-jobs/'+first.json().jobId,headers:a.headers})).json();
+      await vi.advanceTimersByTimeAsync(31000);
+      expect(await status()).toMatchObject({state:'queued',attempts:0,error:'all_provider_circuits_open'});
+      expect(send).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(31000);
+      expect(await status()).toMatchObject({state:'accepted',attempts:1});
+      expect(send).toHaveBeenCalledTimes(4);
+      await app.close();
+      apps.splice(apps.indexOf(app),1);
+    } finally {vi.useRealTimers();}
+  });
+  it('drains the active job but starts no new job during shutdown',async()=>{
+    let resolve!: (r:{accepted:true;providerMessageId:string})=>void;
+    const send=vi.fn(()=>new Promise<{accepted:true;providerMessageId:string}>(r=>{resolve=r;}));
+    const {app,a,path}=await setup(send);
+    for(const idempotencyKey of ['jobA','jobB']){
+      await app.inject({method:'POST',url:'/v1/email-jobs',headers:a.headers,payload:{...message,idempotencyKey}});
+    }
+    await vi.waitFor(()=>expect(send).toHaveBeenCalledOnce(),{timeout:4000});
+    const closed=app.close();
+    await new Promise(done=>setImmediate(done));
+    resolve({accepted:true,providerMessageId:'done'});
+    await closed;
+    apps.splice(apps.indexOf(app),1);
+    const db=new DatabaseSync(path);
+    expect(db.prepare('SELECT state FROM email_jobs ORDER BY state').all()).toEqual([{state:'accepted'},{state:'queued'}]);
+    db.close();
+    expect(send).toHaveBeenCalledOnce();
+  });
 });

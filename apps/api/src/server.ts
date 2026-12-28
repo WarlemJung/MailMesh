@@ -11,6 +11,7 @@ const app = buildApp({logging:true,trustProxy:parseTrustedProxies(process.env.MA
 const backup=parseBackupConfig(process.env);
 attachManagedRoutes(app,{
   ...(backup?{backup}:{}),
+  ...(process.env.MAILMESH_UPGRADE_PROJECT_KEY ? {upgradeProjectKey:process.env.MAILMESH_UPGRADE_PROJECT_KEY} : {}),
   adminKey:process.env.MAILMESH_ADMIN_KEY,
   masterKey:process.env.MAILMESH_MASTER_KEY,
   controlDb:process.env.MAILMESH_CONTROL_DB?.trim() || db+'.control.sqlite',

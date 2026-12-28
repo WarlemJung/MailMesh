@@ -1,3 +1,4 @@
+import { keyCheck } from '../storage/key-check.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 
@@ -92,6 +93,21 @@ export function openControl(path: string, masterKey: Buffer) {
   )`);
   const exists = (id: string) => Boolean(db.prepare('SELECT id FROM projects WHERE id=? AND active=1').get(id));
   return {
+    masterCheck: keyCheck(db,masterKey,'control'),
+    verifyLegacySecrets(queueVerified:boolean,projectToken?:string) {
+      let verified=false;
+      for(const row of db.prepare('SELECT * FROM provider_credentials').iterate()) {
+        decrypt(str(row.encrypted_token),str(row.nonce),str(row.tag),Number(row.cipher_version),str(row.id),str(row.account_id));
+        verified=true;
+      }
+      for(const row of db.prepare('SELECT * FROM webhook_secrets').iterate()) {
+        decrypt(str(row.encrypted_token),str(row.nonce),str(row.tag),1,'webhook:'+row.account_id,str(row.account_id));
+        verified=true;
+      }
+      if(verified || queueVerified || !db.prepare('SELECT 1 FROM project_keys LIMIT 1').get()) return;
+      if(!projectToken || !db.prepare('SELECT 1 FROM project_keys WHERE digest=?').get(hash(projectToken)))
+        throw Error('Legacy database requires MAILMESH_UPGRADE_PROJECT_KEY to verify the master key');
+    },
     setWebhookSecret(accountId:string,secret:string) {
       if(!db.prepare('SELECT id FROM provider_accounts WHERE id=?').get(accountId)) return false;
       const encrypted=encrypt(secret,'webhook:'+accountId,accountId);

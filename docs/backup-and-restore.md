@@ -12,6 +12,15 @@ MailMesh supports a **single API process** with two distinct on-disk SQLite data
 
 The service checks the due time at most once per minute. An administrator can view status and create snapshots through `GET /v1/admin/backups`, `POST /v1/admin/backups` or the Operations panel. The API never serves snapshot contents or filesystem paths. Failed backup attempts are logged without sensitive data. Monitor the snapshot age and failure status independently of readiness.
 
+Poll the authenticated `GET /v1/admin/metrics` endpoint and alert on `backup.alert`.
+When backups are disabled the response contains only `backup.enabled=false` for this section.
+When enabled, `ageSeconds` measures time since the last verified snapshot was started, or null
+if none is known. Checks run at startup and creation. Polls check file presence without
+rehashing every file. `stale` indicates no usable snapshot, missing files or age beyond
+the interval plus 60 seconds. Staleness or two consecutive creation failures triggers the alert.
+The per-process `consecutiveFailures` counter resets on success or restart.
+Investigate storage access, available space and snapshot integrity even if readiness remains healthy.
+
 Each snapshot consists of `control.sqlite`, `ledger.sqlite`, and `manifest.json`. Using `VACUUM INTO`, both databases are captured synchronously in the single application process (no other JS request/worker writes interleave). This includes committed WAL changes. Every file is checked with SQLite integrity and foreign-key checks, hashed using SHA-256, then fsynced; the directory becomes visible under its complete name only after the pair is verified. Rotation occurs only after a successful new snapshot. The file system must provide normal local atomic rename/fsync semantics. On Windows, directory fsync is not performed; restrict NTFS ACLs manually. **Do not share either database with another process that writes to it.**
 
 The synchronous snapshots/checks can pause the event loop; benchmark them with representative database sizes and schedule for low traffic. Do not use network filesystems or configure competing backup/restore processes. Copy completed pairs to independent encrypted storage, verify checksums, and secure access to the backup volume. Provider secrets remain encrypted, but metadata is sensitive; the entire snapshot is **not** envelope-encrypted. Keep `MAILMESH_MASTER_KEY` and `MAILMESH_ADMIN_KEY` securely backed up separately. The master key is required to recover credentials and project API keys.
