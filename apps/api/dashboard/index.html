@@ -19,23 +19,33 @@
       <h2>Acessar painel</h2><p class="muted">Informe a <code>MAILMESH_ADMIN_KEY</code> do servidor. O segredo fica apenas na memória desta aba, sem armazenamento no navegador.</p>
       <form id="login-form"><label for="admin-key">Chave administrativa</label><input id="admin-key" type="password" autocomplete="off" spellcheck="false" placeholder="Cole sua chave administrativa" required /><button type="submit">Desbloquear painel</button></form>
     </section>
-    <div id="app" hidden>
+    <div id="app" class="workspace" hidden>
+      <button id="menu-toggle" class="ghost menu-toggle" type="button" aria-controls="workspace-nav" aria-expanded="false">☰ Menu</button>
       <div class="workspace-heading">
-        <div><p class="eyebrow">WORKSPACE</p><h2 id="active-project-name">Escolha um projeto</h2><p class="muted">Configure uma etapa por vez. Cada projeto tem seus próprios vínculos e chaves.</p></div>
+        <div><p class="eyebrow">Projeto ativo</p><h2 id="active-project-name">Escolha um projeto</h2></div>
         <div class="project-switch"><label for="projects">Projeto ativo</label><select id="projects" aria-label="Selecionar projeto" disabled></select></div>
       </div>
-      <p id="nav-scroll-hint" class="nav-scroll-hint" aria-hidden="true" hidden>Deslize para ver todas as etapas →</p>
-      <nav class="workspace-nav" aria-label="Etapas de configuração">
+      <nav id="workspace-nav" class="workspace-nav" aria-label="Navegação administrativa">
         <button type="button" class="nav-step active" data-view-target="overview" aria-pressed="true" aria-controls="view-overview">Visão geral</button>
-        <button type="button" class="nav-step" data-view-target="providers" aria-pressed="false" aria-controls="view-providers" disabled>Provedores</button>
+        <button type="button" class="nav-step" data-view-target="projects" aria-pressed="false" aria-controls="view-projects">Projetos</button>
+        <button type="button" class="nav-step" data-view-target="accounts" aria-pressed="false" aria-controls="view-accounts">Contas e credenciais</button>
+        <button type="button" class="nav-step" data-view-target="providers" aria-pressed="false" aria-controls="view-providers" disabled>Roteamento do projeto</button>
         <button type="button" class="nav-step" data-view-target="keys" aria-pressed="false" aria-controls="view-keys" disabled>Chaves API</button>
         <button type="button" class="nav-step" data-view-target="send" aria-pressed="false" aria-controls="view-send" disabled>Testar envio</button>
-        <button type="button" class="nav-step" data-view-target="accounts" aria-pressed="false" aria-controls="view-accounts">Contas e credenciais</button>
-        <button type="button" class="nav-step" data-view-target="operations" aria-pressed="false" aria-controls="view-operations">Operações</button>
+        <button type="button" class="nav-step" data-view-target="operations" aria-pressed="false" aria-controls="view-operations">Monitoramento</button>
+        <button type="button" class="nav-step" data-view-target="queue" aria-pressed="false" aria-controls="view-queue">Fila e DLQ</button>
+        <button type="button" class="nav-step" data-view-target="deliveries" aria-pressed="false" aria-controls="view-deliveries">Entregas</button>
+        <button type="button" class="nav-step" data-view-target="backups" aria-pressed="false" aria-controls="view-backups">Backups</button>
       </nav>
+      <div class="workspace-content">
       <section id="view-overview" data-view="overview" class="view">
-        <div class="view-title"><div><p class="eyebrow">VISÃO GERAL</p><h2>Comece por um projeto</h2><p>Adicione um provedor, gere uma chave exclusiva e depois teste uma mensagem.</p></div></div>
-        <div class="summary"><div class="summary-item"><strong id="projects-count">0</strong><span id="projects-count-label">Projetos</span></div><div class="summary-item"><strong id="providers-count">0</strong><span id="providers-count-label">Provedores ativos</span></div><div class="summary-item"><strong id="keys-count">0</strong><span id="keys-count-label">Chaves ativas</span></div></div>
+        <div class="view-title"><h2>Visão geral</h2><p>Projetos e configuração do roteamento ativo.</p></div>
+        <div class="summary"><div class="summary-item"><strong id="projects-count">0</strong><span id="projects-count-label">Projetos</span></div><div class="summary-item"><strong id="providers-count">0</strong><span id="providers-count-label">Provedores ativos do projeto</span></div><div class="summary-item"><strong id="keys-count">0</strong><span id="keys-count-label">Chaves ativas do projeto</span></div></div>
+        <section class="card"><h2>Roteamento configurado</h2><p class="muted">Pesos da faixa de menor prioridade ativa; não representam tráfego real nem garantem disponibilidade.</p><div id="routing-preview" class="records"></div></section>
+        <section class="card"><h2>Atividade do processo</h2><p class="muted">Contadores desde o início do processo; aceite não significa entrega.</p><div id="overview-metrics" class="admin-grid"></div></section>
+      </section>
+      <section id="view-projects" data-view="projects" class="view" hidden>
+      <div class="view-title"><h2>Projetos</h2></div>
       <section class="card project-card">
         <div class="section-heading"><div><h2>Projetos</h2><p class="muted">Crie um projeto para cada aplicação. Depois siga as etapas no topo.</p></div></div>
         <div class="columns">
@@ -59,41 +69,52 @@
         <div id="archived-list" class="archived-list"></div>
         <p class="muted">Esses projetos não podem enviar e-mails com suas chaves antigas. Os registros permanecem para auditoria.</p>
       </details>
-      <div class="guide-steps" aria-label="Etapas recomendadas">
-        <p><strong>01</strong> Cadastre Resend ou Brevo</p>
-        <p><strong>02</strong> Gere a chave da aplicação</p>
-        <p><strong>03</strong> Confirme um envio de teste</p>
-      </div>
       <p id="empty-project" class="empty-helper" hidden>Nenhum projeto cadastrado. Crie o primeiro acima para liberar Provedores, Chaves API e Testar envio.</p>
       </section>
       <section id="view-accounts" data-view="accounts" class="view" hidden>
         <div class="section-heading"><div><h2>Contas e credenciais</h2><p class="muted">Cada conta representa uma cota real do provedor. Uma credencial pode ser vinculada a vários projetos.</p></div><button id="refresh-accounts" class="ghost" type="button">Atualizar</button></div>
-        <section class="card"><h2>Nova conta</h2><form id="new-account" class="form-grid">
+        <details class="card disclosure"><summary>Nova conta</summary><form id="new-account" class="form-grid">
           <div><label for="account-kind">Provedor</label><select id="account-kind" required></select></div>
           <div><label for="account-name">Nome da conta</label><input id="account-name" maxlength="100" required></div>
           <div><label for="account-minute">Tentativas/minuto</label><input id="account-minute" type="number" min="1" max="1000000" value="60" required></div>
           <div><label for="account-daily">Destinatários/dia</label><input id="account-daily" type="number" min="1" max="1000000000" value="1000" required></div>
           <div><label for="account-monthly">Destinatários/mês (opcional)</label><input id="account-monthly" type="number" min="1" max="1000000000"></div>
           <button type="submit">Criar conta</button>
-        </form></section>
+        </form></details>
         <div id="account-list" class="admin-grid"></div>
-        <section class="card"><h2>Nova credencial reutilizável</h2><form id="new-credential" class="form-grid">
+        <section class="card"><details class="disclosure"><summary>Nova credencial reutilizável</summary><form id="new-credential" class="form-grid">
           <div><label for="credential-account">Conta</label><select id="credential-account" required></select></div>
           <div><label for="credential-token">Token</label><input id="credential-token" type="password" autocomplete="off" minlength="8" maxlength="2000" required></div>
           <button type="submit">Salvar credencial</button>
-        </form><div id="credential-list" class="records"></div></section>
+        </form></details><h2>Credenciais cadastradas</h2><div id="credential-list" class="records"></div></section>
+      </section>
+      <section id="history-context" class="card" hidden>
+        <label for="audit-project">Projeto do histórico (inclui desativados)</label><select id="audit-project"></select>
+        <p class="muted">Consulta limitada aos últimos 100 registros de cada tipo, conforme a API.</p>
+        <button id="refresh-history" class="ghost" type="button">Atualizar histórico</button>
       </section>
       <section id="view-operations" data-view="operations" class="view" hidden>
-        <div class="section-heading"><div><h2>Operações</h2><p class="muted">Contadores do processo, cotas persistidas, fila e histórico de entregas.</p></div><button id="refresh-operations" class="ghost" type="button">Atualizar</button></div>
+        <div class="section-heading"><div><h2>Monitoramento</h2><p class="muted">Contadores do processo e circuitos de proteção.</p></div><button id="refresh-operations" class="ghost" type="button">Atualizar</button></div>
+        <label class="check-label"><input id="auto-refresh" type="checkbox"> Atualizar a cada 30 segundos nesta tela</label>
+        <p id="metrics-updated" class="muted" role="status"></p>
         <section class="card"><h2>Roteamento e webhooks</h2><div id="metrics-list" class="admin-grid"></div><h3>Circuitos de proteção</h3><div id="circuit-list" class="records"></div></section>
-        <section class="card"><div class="section-heading"><div><h2>Backups</h2><p id="backup-status" class="muted" aria-live="polite"></p></div><button id="backup-create" type="button" class="ghost" disabled>Criar backup agora</button></div><div id="backup-list" class="records"></div><p class="muted">Restauração somente offline. Preserve a chave mestra separadamente e copie os snapshots para outro disco seguro.</p></section>
-        <section class="card"><h2>Histórico por projeto</h2><label for="audit-project">Projeto (inclui desativados)</label><select id="audit-project"></select>
+      </section>
+      <section id="view-backups" data-view="backups" class="view" hidden>
+        <div class="section-heading"><h2>Backups</h2><button id="refresh-backups" class="ghost" type="button">Atualizar</button></div>
+        <section class="card"><div class="section-heading"><div><h2>Snapshots disponíveis</h2><p id="backup-status" class="muted" aria-live="polite"></p></div><button id="backup-create" type="button" class="ghost" disabled>Criar backup agora</button></div><div id="backup-list" class="records"></div><p class="muted">Restauração somente offline. Preserve a chave mestra separadamente e copie os snapshots para outro disco seguro.</p></section>
+      </section>
+      <section id="view-queue" data-view="queue" class="view" hidden>
+        <div class="view-title"><h2>Fila e DLQ</h2><p>Mensagens encerradas não são reenviadas automaticamente.</p></div>
+        <section class="card">
           <label for="job-filter">Estado da fila</label><select id="job-filter"><option value="">Todos</option><option value="queued">Na fila</option><option value="processing">Processando</option><option value="accepted">Aceitos</option><option value="dead">Encerrados (DLQ)</option><option value="uncertain">Incertos</option></select>
-          <p class="muted">Últimos 100 registros de cada histórico. Mensagens encerradas não são reenviadas automaticamente.</p>
           <h3>Fila de e-mails</h3><div id="job-list" class="records"></div>
-          <h3>Tentativas</h3><div id="attempt-list" class="records"></div>
-          <h3>Reconciliações</h3><div id="reconciliation-list" class="records"></div>
         </section>
+      </section>
+      <section id="view-deliveries" data-view="deliveries" class="view" hidden>
+        <div class="view-title"><h2>Entregas</h2></div>
+        <section class="card"><h2>Distribuição de tentativas</h2><p class="muted">Amostra das últimas 100 tentativas deste projeto, incluindo falhas.</p><div id="traffic-list" class="records"></div></section>
+        <section class="card"><h2>Tentativas</h2><div id="attempt-list" class="records"></div></section>
+        <section class="card"><h2>Reconciliações</h2><div id="reconciliation-list" class="records"></div></section>
         <section class="card"><h2>Inspeção e reconciliação</h2><p class="muted">Consulte a chave de idempotência original. Reconcilie somente depois de verificar os registros no provedor externo.</p>
           <form id="inspect-delivery" class="form-grid"><div><label for="inspect-key">Chave de idempotência</label><input id="inspect-key" maxlength="128" required></div><button type="submit">Consultar entrega</button></form>
           <div id="inspect-result" class="records" aria-live="polite"></div>
@@ -140,7 +161,9 @@
           <button id="send-test-submit" type="submit">Confirmar e enviar teste</button>
         </form>
       </section>
+      </div>
     </div>
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title">Confirmar ação</h2><p id="confirm-message"></p><div id="confirm-typed" hidden><label for="confirm-input">Digite o nome do projeto</label><input id="confirm-input" autocomplete="off"></div><div class="dialog-actions"><button value="cancel" type="submit" class="ghost" formnovalidate autofocus>Cancelar</button><button id="confirm-accept" value="accept" type="submit">Confirmar</button></div></form></dialog>
     <div id="notice" class="notice" hidden><span id="notice-message" role="status" aria-live="polite"></span><button id="dismiss-notice" class="ghost" type="button" aria-label="Fechar aviso">×</button></div>
     <footer>MailMesh é experimental e self-hosted. HTTP 202 significa aceite pelo provedor, não entrega final.</footer>
   </main>

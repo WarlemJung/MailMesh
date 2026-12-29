@@ -44,7 +44,8 @@ const fill=(selector:string,value:string)=>evaluate('(()=>{const e=document.quer
 const submit=(id:string)=>click('#'+id+' button[type=submit]');
 const visible=(id:string)=>waitFor(()=>evaluate<boolean>('!!document.querySelector("#'+id+'")?.getClientRects().length'),id+' visible');
 const contains=(selector:string,text:string)=>waitFor(()=>evaluate<boolean>('document.querySelector('+JSON.stringify(selector)+')?.textContent.includes('+JSON.stringify(text)+')'),selector+' contains '+text);
-const tab=async(name:string)=>{await click('[data-view-target="'+name+'"]');await visible('view-'+name);};
+const tab=async(name:string)=>{if(await evaluate<boolean>('getComputedStyle(document.querySelector("#workspace-nav")).display==="none"'))await click('#menu-toggle');await click('[data-view-target="'+name+'"]');await visible('view-'+name);};
+const confirm=async()=>{await visible('confirm-dialog');await click('#confirm-accept');};
 try{
   const portPath=join(profile,'DevToolsActivePort');
   await waitFor(async()=>existsSync(portPath),'Chrome debugging port');
@@ -68,48 +69,54 @@ try{
   await waitFor(()=>evaluate<boolean>('document.readyState==="complete" && !!document.querySelector("#login-form")'),'dashboard loaded');
   await fill('#admin-key',admin);await submit('login-form');await visible('app');
   await tab('accounts');await contains('#account-list','resend default');
-  await fill('#account-kind','resend');await fill('#account-name','Browser test account');await submit('new-account');await contains('#account-list','Browser test account');
+  await evaluate('document.querySelector("#new-account").closest("details").open=true');await fill('#account-kind','resend');await fill('#account-name','Browser test account');await submit('new-account');await contains('#account-list','Browser test account');
   const account=await evaluate<string>('Array.from(document.querySelector("#credential-account").options).find(o=>o.textContent.includes("Browser test account")).value');
-  await fill('#credential-account',account);await fill('#credential-token','isolated-stub-credential');await submit('new-credential');await contains('#credential-list','Browser test account');
+  await evaluate('document.querySelector("#new-credential").closest("details").open=true');await fill('#credential-account',account);await fill('#credential-token','isolated-stub-credential');await submit('new-credential');await contains('#credential-list','Browser test account');
   const webhookSelector='#webhook-'+account;
   await evaluate('document.querySelector('+JSON.stringify(webhookSelector)+').closest("details").open=true');
   await fill(webhookSelector,'whsec_'+Buffer.alloc(32,1).toString('base64'));
   await click(webhookSelector+'');await evaluate('document.querySelector('+JSON.stringify(webhookSelector)+').closest("form").requestSubmit()');
   await contains('#account-list','Webhook · Configurado');
-  await tab('overview');await fill('#project-name','Browser test project');await submit('new-project');await visible('view-providers');
+  await tab('projects');await fill('#project-name','Browser test project');await submit('new-project');await visible('view-providers');
   await evaluate('document.querySelector("#link-credential").closest("details").open=true');
   await waitFor(()=>evaluate<boolean>('!document.querySelector("#link-select").disabled && !!document.querySelector("#link-select").value'),'credential link available');
   await fill('#link-weight','3');await submit('link-credential');await contains('#providers-list','Peso: 3');
   await click('#providers-list .priority-toggle');await fill('#providers-list .priority-editor input:nth-of-type(2)','5');await click('#providers-list .priority-editor button[type=submit]');await contains('#providers-list','Peso: 5');
-  await tab('keys');await fill('#key-name','revoke test');await submit('new-key');await visible('secret-result');
-  await click('#keys-list .danger');await waitFor(()=>evaluate<boolean>('document.querySelector("#secret-result").hidden && !document.querySelector("#generated-key").textContent'),'revoked secret removed');
+  await tab('keys');await evaluate('document.querySelector("#key-setup").open=true');await fill('#key-name','revoke test');await submit('new-key');await visible('secret-result');
+  await click('#keys-list .danger');await visible('confirm-dialog');await click('#confirm-dialog button[value=cancel]');await waitFor(()=>evaluate<boolean>('!document.querySelector("#confirm-dialog").open'),'cancelled confirmation');await visible('secret-result');
+  await click('#keys-list .danger');await confirm();await waitFor(()=>evaluate<boolean>('document.querySelector("#secret-result").hidden && !document.querySelector("#generated-key").textContent'),'revoked secret removed');
   await evaluate('document.querySelector("#key-setup").open=true');await fill('#key-name','send test');await submit('new-key');await visible('secret-result');
   const token=await evaluate<string>('document.querySelector("#generated-key").textContent');
-  await tab('send');await fill('#send-key',token);await fill('#send-from','sender@example.invalid');await fill('#send-to','receiver@example.invalid');await fill('#send-mode','queue');await click('#send-test-submit');await contains('#send-receipt','Job:');
+  await tab('send');await fill('#send-key',token);await fill('#send-from','sender@example.invalid');await fill('#send-to','receiver@example.invalid');await fill('#send-mode','queue');await click('#send-test-submit');await confirm();await contains('#send-receipt','Job:');
   const receipt=await evaluate<string>('document.querySelector("#send-receipt").textContent'),key=receipt.split('Chave de idempotência: ')[1]!.split(' · ')[0]!;
-  await tab('operations');
+  await tab('queue');
   const projectId=await evaluate<string>('document.querySelector("#audit-project").value');
   await waitFor(async()=>{
     const response=await fetch(base+'/v1/admin/projects/'+encodeURIComponent(projectId)+'/deliveries/inspect',{method:'POST',headers:{authorization:'Bearer '+admin,'content-type':'application/json'},body:JSON.stringify({idempotencyKey:key})});
     return response.ok&&(await response.json() as {phase:string}).phase==='accepted';
   },'ledger accepted queued delivery');
-  await click('#refresh-operations');await contains('#job-list','Aceito');
-  await fill('#inspect-key',key);await submit('inspect-delivery');await contains('#inspect-result','Aceito');
+  await click('#refresh-history');await contains('#job-list','Aceito');
+  await tab('deliveries');await contains('#attempt-list','Aceito');await fill('#inspect-key',key);await submit('inspect-delivery');await contains('#inspect-result','Aceito');
   // A refresh must not invalidate an inspection for the same project and key.
-  await evaluate('(()=>{const original=window.fetch;let release;const gate=new Promise(r=>release=r);window.__releaseMetrics=release;window.fetch=async (...args)=>{if(String(args[0]).endsWith("/v1/admin/metrics"))await gate;return original(...args);};window.__restoreFetch=()=>{window.fetch=original;};})()');
-  await click('#refresh-operations');
+  await evaluate('(()=>{const original=window.fetch;let release;const gate=new Promise(r=>release=r);window.__releaseMetrics=release;window.fetch=async (...args)=>{if(String(args[0]).endsWith("/deliveries/attempts"))await gate;return original(...args);};window.__restoreFetch=()=>{window.fetch=original;};})()');
+  await click('#refresh-history');
   await fill('#inspect-key',key);await submit('inspect-delivery');await contains('#inspect-result','Aceito');
-  await evaluate('window.__releaseMetrics();window.__restoreFetch()');
-  await contains('#job-list','Aceito');
+  await evaluate('window.__oldAttempt=document.querySelector("#attempt-list .record");window.__releaseMetrics();window.__restoreFetch()');
+  await waitFor(()=>evaluate<boolean>('!!document.querySelector("#attempt-list .record") && document.querySelector("#attempt-list .record")!==window.__oldAttempt'),'history refresh rendered');
   await contains('#inspect-result','Aceito');
-  await contains('#backup-list','snapshot-');await click('#backup-create');await waitFor(()=>evaluate<boolean>('document.querySelectorAll("#backup-list .record").length===2'),'manual snapshot');
+  await tab('backups');await contains('#backup-list','snapshot-');await click('#backup-create');await confirm();await waitFor(()=>evaluate<boolean>('document.querySelectorAll("#backup-list .record").length===2'),'manual snapshot');
   const fake=await fetch(base+'/v1/emails',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({from:'sender@example.invalid',to:['recipient@example.invalid'],subject:'uncertain',text:'stub',idempotencyKey:'browser-uncertain'})});
   if(fake.status!==502)throw Error('Expected simulated uncertain response');
-  await fill('#inspect-key','browser-uncertain');await submit('inspect-delivery');await visible('reconcile-delivery');
-  await fill('#reconcile-decision','not_accepted');await click('#reconcile-confirm');await submit('reconcile-delivery');await contains('#reconciliation-list','Não aceito');
-  const widths=[320,360,390,600,768,1366,1920],views=['overview','accounts','providers','keys','send','operations'];
+  await tab('deliveries');await fill('#inspect-key','browser-uncertain');await submit('inspect-delivery');await visible('reconcile-delivery');
+  await fill('#reconcile-decision','not_accepted');await click('#reconcile-confirm');await submit('reconcile-delivery');await confirm();await contains('#reconciliation-list','Não aceito');
+  await tab('operations');await contains('#metrics-list','Aceites');await contains('#metrics-updated','Atualizado');
+  await tab('queue');await contains('#job-list','Aceito');await fill('#job-filter','dead');await contains('#job-list','Nenhum registro');await fill('#job-filter','');
+  await fill('[aria-label="Pesquisar job-list"]','nonexistent');await contains('#job-list','Nenhum registro');await fill('[aria-label="Pesquisar job-list"]','');await contains('#job-list','Aceito');
+  await tab('overview');await contains('#routing-preview','100.0%');
+  const widths=[320,360,390,600,768,1366,1920],views=['overview','projects','accounts','providers','keys','send','operations','queue','deliveries','backups'];
   for(const width of widths){
     await command('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    if(width<900){await click('#menu-toggle');await waitFor(()=>evaluate<boolean>('getComputedStyle(document.querySelector("#workspace-nav")).display!=="none"'),'mobile menu open');if(await evaluate<number>('document.documentElement.scrollWidth')>width+1)throw Error('Menu overflow '+width);await click('#menu-toggle');}
     for(const view of views){await tab(view);await sleep(100);const actual=await evaluate<number>('document.documentElement.scrollWidth');if(actual>width+1)throw Error('Horizontal overflow '+view+' at '+width+': '+actual);}
   }
   await click('#logout');await visible('gate');
