@@ -82,10 +82,10 @@ try{
   await waitFor(()=>evaluate<boolean>('!document.querySelector("#link-select").disabled && !!document.querySelector("#link-select").value'),'credential link available');
   await fill('#link-weight','3');await submit('link-credential');await contains('#providers-list','Peso: 3');
   await click('#providers-list .priority-toggle');await fill('#providers-list .priority-editor input:nth-of-type(2)','5');await click('#providers-list .priority-editor button[type=submit]');await contains('#providers-list','Peso: 5');
-  await tab('keys');await evaluate('document.querySelector("#key-setup").open=true');await fill('#key-name','revoke test');await submit('new-key');await visible('secret-result');
-  await click('#keys-list .danger');await visible('confirm-dialog');await click('#confirm-dialog button[value=cancel]');await waitFor(()=>evaluate<boolean>('!document.querySelector("#confirm-dialog").open'),'cancelled confirmation');await visible('secret-result');
-  await click('#keys-list .danger');await confirm();await waitFor(()=>evaluate<boolean>('document.querySelector("#secret-result").hidden && !document.querySelector("#generated-key").textContent'),'revoked secret removed');
-  await evaluate('document.querySelector("#key-setup").open=true');await fill('#key-name','send test');await submit('new-key');await visible('secret-result');
+  await tab('keys');await evaluate('document.querySelector("#key-setup").open=true');await fill('#key-name','revoke test');await submit('new-key');await visible('secret-result');await contains('#keys-list','revoke test');
+  await click('#keys-list .danger');await visible('confirm-dialog');await click('#confirm-dialog button[value=cancel]');await waitFor(()=>evaluate<boolean>('!document.querySelector("#confirm-dialog").open && !document.querySelector("#confirm-message").textContent'),'cancelled confirmation');await visible('secret-result');
+  await click('#keys-list .danger');await confirm();await waitFor(()=>evaluate<boolean>('document.querySelector("#secret-result").hidden && !document.querySelector("#generated-key").textContent'),'revoked secret removed');await contains('#keys-list','Revogada');
+  await evaluate('document.querySelector("#key-setup").open=true');await fill('#key-name','send test');await submit('new-key');await visible('secret-result');await contains('#keys-list','send test');
   const token=await evaluate<string>('document.querySelector("#generated-key").textContent');
   await tab('send');await fill('#send-key',token);await fill('#send-from','sender@example.invalid');await fill('#send-to','receiver@example.invalid');await fill('#send-mode','queue');await click('#send-test-submit');await confirm();await contains('#send-receipt','Job:');
   const receipt=await evaluate<string>('document.querySelector("#send-receipt").textContent'),key=receipt.split('Chave de idempotência: ')[1]!.split(' · ')[0]!;
