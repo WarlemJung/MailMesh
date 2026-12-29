@@ -1,6 +1,7 @@
+import {confirmAction,dismissConfirmation} from './dialog.js';
 import {createAdminUI} from './admin.js';
 import { createTestSendTracker } from './send-idempotency.js';
-import { projectCountLabel, navigationOverflows } from './ux-state.js';
+import { projectCountLabel } from './ux-state.js';
 
 const testSend = createTestSendTracker();
 let noticeTimer: number | undefined;
@@ -96,17 +97,14 @@ function record(name: string, meta: string, action: string, onClick: () => void,
   row.append(details, button);
   return row;
 }
-function updateNavigationHint() {
-  const navigation = document.querySelector<HTMLElement>('.workspace-nav');
-  if (!navigation) return;
-  // A viewport-width threshold alone is misleading when every tab already fits.
-  byId('nav-scroll-hint').hidden = navigation.clientWidth === 0 ||
-    !navigationOverflows(navigation.scrollWidth, navigation.clientWidth);
-}
-window.addEventListener('resize', updateNavigationHint);
-type ViewName = 'overview' | 'providers' | 'keys' | 'send' | 'accounts' | 'operations';
-const globalView=(view:ViewName)=>['overview','accounts','operations'].includes(view);
+type ViewName = 'overview' | 'projects' | 'providers' | 'keys' | 'send' | 'accounts' | 'operations' | 'queue' | 'deliveries' | 'backups';
+const globalView=(view:ViewName)=>!['providers','keys','send'].includes(view);
 let activeView: ViewName = 'overview';
+function menu(open:boolean){
+  byId('workspace-nav').classList.toggle('is-open',open);
+  byId('menu-toggle').setAttribute('aria-expanded',String(open));
+}
+byId('menu-toggle').addEventListener('click',()=>menu(byId('menu-toggle').getAttribute('aria-expanded')!=='true'));
 function showView(next: ViewName) {
   activeView = selectedProject || globalView(next) ? next : 'overview';
   document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(button => {
@@ -119,16 +117,44 @@ function showView(next: ViewName) {
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(panel => {
     panel.hidden = panel.dataset.view !== activeView;
   });
-  updateNavigationHint();
+  byId('history-context').hidden=!['queue','deliveries'].includes(activeView);
+}
+function refreshView(view:ViewName){
+  if(view==='accounts')void execute(adminUI.loadAccounts);
+  if(view==='overview'||view==='operations')void execute(adminUI.loadOperations);
+  if(view==='queue'||view==='deliveries')void execute(adminUI.loadHistory);
+  if(view==='backups')void execute(adminUI.loadBackups);
 }
 document.querySelectorAll<HTMLButtonElement>('[data-view-target]').forEach(button => {
   button.addEventListener('click', () => {
-    const view=button.dataset.viewTarget as ViewName;showView(view);
-    if(view==='accounts')void execute(adminUI.loadAccounts);
-    if(view==='operations')void execute(adminUI.loadOperations);
+    const view=button.dataset.viewTarget as ViewName;showView(view);menu(false);refreshView(activeView);
+    if(matchMedia('(max-width:899px)').matches)byId('menu-toggle').focus();
   });
 });
-
+window.setInterval(()=>{
+  if(activeView==='operations'&&!document.hidden&&!byId('app').hidden&&byId<HTMLInputElement>('auto-refresh').checked)
+    void execute(adminUI.loadOperations);
+},30000);
+function renderRouting(){
+  const list=byId('routing-preview');list.replaceChildren();
+  const active=currentProviders.filter(p=>p.enabled);
+  if(!active.length){list.textContent='Nenhum vínculo ativo neste projeto.';return;}
+  const priority=Math.min(...active.map(p=>p.priority)),primary=active.filter(p=>p.priority===priority);
+  const total=primary.reduce((n,p)=>n+p.weight,0);
+  for(const p of active){
+    const row=document.createElement('div');row.className='quota-meter';
+    const name=providerAccounts.find(a=>a.id===p.accountId)?.name??p.kind;
+    const title=document.createElement('span');title.textContent=name+' · '+p.kind.toUpperCase()+' · Prioridade '+p.priority;
+    row.append(title);
+    if(p.priority===priority){
+      const meter=document.createElement('progress');meter.max=total;meter.value=p.weight;
+      meter.setAttribute('aria-label',name+' peso relativo');
+      const value=document.createElement('span');value.textContent=(100*p.weight/total).toFixed(1)+'% do peso primário';
+      row.append(meter,value);
+    }else{const hint=document.createElement('span');hint.textContent='Contingência';row.append(hint);}
+    list.append(row);
+  }
+}
 function syncProjectHeader() {
   const project = projects.find(item => item.id === selectedProject);
   byId('active-project-name').textContent = project?.name ?? 'Nenhum projeto selecionado';
@@ -167,7 +193,7 @@ async function loadProjects() {
   byId('projects-count-label').textContent = projectCountLabel(projects.length);
   byId('project-panels').hidden = !selectedProject;
   if (selectedProject) await loadDetails();
-  else { currentProviders = []; byId('providers-count').textContent = '0'; byId('keys-count').textContent = '0'; }
+  else { currentProviders = []; renderRouting(); byId('providers-count').textContent = '0'; byId('keys-count').textContent = '0'; }
   showView(activeView);
 }
 function syncAccountSelect() {
@@ -185,8 +211,9 @@ function makeProviderRow(p: Provider, projectId: string): HTMLElement {
   const row = record(p.kind.toUpperCase()+' · '+(providerAccounts.find(a=>a.id===p.accountId)?.name??p.accountId),
     'Prioridade: ' + p.priority + ' • Peso: '+p.weight+' • ' + (p.enabled ? 'Ativo' : 'Desativado'),
     p.enabled ? 'Desativar' : 'Desativado', () => {
-      if (!p.enabled || !window.confirm('Desativar este provedor? Novos envios deixarão de utilizá-lo.')) return;
+      if (!p.enabled) return;
       void execute(async () => {
+        if(!await confirmAction('Desativar este provedor? Novos envios deixarão de utilizá-lo.')||selectedProject!==decodeURIComponent(projectId))return;
         await json('/v1/admin/projects/' + projectId + '/providers/' + encodeURIComponent(p.id), {method:'DELETE'});
         await loadDetails();
         notice('Provedor desativado.');
@@ -293,8 +320,9 @@ async function loadDetails() {
   keys.replaceChildren();
   for (const k of keyData.keys) {
     keys.appendChild(record(k.name, k.revoked ? 'Revogada' : 'Ativa', k.revoked ? 'Revogada' : 'Revogar', () => {
-      if (k.revoked || !window.confirm('Revogar esta chave? A aplicação que utiliza essa chave perderá o acesso.')) return;
+      if (k.revoked) return;
       void execute(async () => {
+        if(!await confirmAction('Revogar esta chave? A aplicação que utiliza essa chave perderá o acesso.')||selectedProject!==decodeURIComponent(projectId))return;
         await json(`/v1/admin/projects/${projectId}/keys/${encodeURIComponent(k.id)}`,{method:'DELETE'});
         if(generatedKeyId===k.id)clearGeneratedKey();
         await loadDetails();
@@ -308,12 +336,13 @@ async function loadDetails() {
     keys.appendChild(empty);
     byId<HTMLDetailsElement>('key-setup').open = true;
   }
+  renderRouting();
   byId('providers-count').textContent = String(providerData.providers.filter(p=>p.enabled).length);
   const activeKeys = keyData.keys.filter(k=>!k.revoked).length;
   byId('keys-count').textContent = String(activeKeys);
-  byId('keys-count-label').textContent = activeKeys===1 ? 'Chave ativa' : 'Chaves ativas';
+  byId('keys-count-label').textContent = activeKeys===1 ? 'Chave ativa do projeto' : 'Chaves ativas do projeto';
   const activeProviders = providerData.providers.filter(p=>p.enabled).length;
-  byId('providers-count-label').textContent = activeProviders===1 ? 'Provedor ativo' : 'Provedores ativos';
+  byId('providers-count-label').textContent = activeProviders===1 ? 'Provedor ativo do projeto' : 'Provedores ativos do projeto';
 }
 async function execute(fn: () => Promise<void>): Promise<void> {
   try { await fn(); } catch (err) { notice(err instanceof Error ? err.message : 'Unexpected error', true); }
@@ -334,7 +363,7 @@ byId<HTMLFormElement>('login-form').addEventListener('submit', event => {
     byId('app').hidden = false;
     byId('logout').hidden = false;
     byId('welcome-intro').hidden = true;
-    showView('overview');
+    showView('overview');refreshView('overview');
     notice('Painel desbloqueado. A chave administrativa permanece apenas na memória desta aba.');
     }finally{loginBusy=false;}
   });
@@ -343,7 +372,7 @@ function clearGeneratedKey(){
   generatedKeyId='';byId('secret-result').hidden=true;byId('generated-key').textContent='';
 }
 function lockDashboard(){
-  sessionEpoch++;clearGeneratedKey();adminUI.clear();
+  sessionEpoch++;dismissConfirmation();clearGeneratedKey();adminUI.clear();menu(false);byId<HTMLInputElement>('auto-refresh').checked=false;
   adminKey = ''; selectedProject = ''; projects = []; currentProviders = []; providerAccounts=[];
   byId('gate').hidden = false;
   byId('app').hidden = true;
@@ -363,10 +392,10 @@ function lockDashboard(){
   byId<HTMLSelectElement>('projects').replaceChildren();
   byId('active-project-name').textContent = 'Escolha um projeto';
   for(const id of ['projects-count','providers-count','keys-count','archived-count']) byId(id).textContent = '0';
-  byId('keys-count-label').textContent = 'Chaves ativas';
-  byId('providers-count-label').textContent = 'Provedores ativos';
+  byId('keys-count-label').textContent = 'Chaves ativas do projeto';
+  byId('providers-count-label').textContent = 'Provedores ativos do projeto';
   byId('projects-count-label').textContent = 'Projetos';
-  byId('nav-scroll-hint').hidden = true;
+  byId('routing-preview').replaceChildren();
   byId('project-management').hidden = true;
   byId('archived-projects').hidden = true;
   byId('provider-tie-warning').hidden = true;
@@ -379,6 +408,7 @@ byId('logout').addEventListener('click',lockDashboard);
 byId('dismiss-notice').addEventListener('click',()=>{byId('notice').hidden=true;window.clearTimeout(noticeTimer);});
 byId<HTMLSelectElement>('projects').addEventListener('change', event => {
   selectedProject = (event.target as HTMLSelectElement).value;
+  currentProviders=[];renderRouting();byId('providers-list').replaceChildren();byId('keys-list').replaceChildren();byId('providers-count').textContent='—';byId('keys-count').textContent='—';
   syncProjectHeader();
   clearGeneratedKey();
   byId<HTMLInputElement>('send-key').value = '';
@@ -401,16 +431,9 @@ byId<HTMLButtonElement>('deactivate-project').addEventListener('click',()=>{
   if (!selectedProject) return;
   const current = projects.find(p=>p.id===selectedProject);
   if (!current) return;
-  const confirmation = window.prompt(
-    'A desativação interrompe imediatamente o uso de TODAS as chaves do projeto e não pode ser revertida pelo painel. Digite exatamente o nome do projeto para confirmar:',
-    ''
-  );
-  if (confirmation !== current.name) {
-    if (confirmation !== null) notice('Nome não confere. Projeto preservado.',true);
-    return;
-  }
   void execute(async()=>{
-    const id = selectedProject;
+    if(!await confirmAction('A desativação interrompe todas as chaves deste projeto e não pode ser revertida pelo painel.',current.name)||selectedProject!==current.id)return;
+    const id=current.id;
     await json('/v1/admin/projects/'+encodeURIComponent(id),{method:'DELETE'});
     selectedProject = '';
     testSend.clear();
@@ -473,7 +496,8 @@ byId<HTMLFormElement>('send-test').addEventListener('submit', event => {
   event.preventDefault();
   if (testSendBusy) return;
   void execute(async () => {
-    if (!window.confirm('Enviar um e-mail real para este destinatário?')) return;
+    const projectBefore=selectedProject;
+    if (!await confirmAction('Enviar um e-mail real para os destinatários informados?')||testSendBusy||selectedProject!==projectBefore) return;
     testSendBusy = true;
     const button = byId<HTMLButtonElement>('send-test-submit');
     button.disabled = true;
@@ -495,7 +519,7 @@ byId<HTMLFormElement>('send-test').addEventListener('submit', event => {
       }, projectKey);
       if(epoch!==sessionEpoch||projectAtStart!==selectedProject)return;
       testSend.confirmed();
-      if(queued){byId('send-receipt').textContent+=' · Job: '+result.jobId+' · Estado: '+result.state;notice('Mensagem registrada na fila. Acompanhe em Operações.');return;}
+      if(queued){byId('send-receipt').textContent+=' · Job: '+result.jobId+' · Estado: '+result.state;notice('Mensagem registrada na fila. Acompanhe em Fila e DLQ.');return;}
       notice('Mensagem aceita pelo provedor (' + (result.provider ?? 'não informado') +
         '), ID: ' + result.providerMessageId + '. A entrega final ainda não foi confirmada.');
     } finally {
